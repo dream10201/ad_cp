@@ -17,11 +17,11 @@ pub enum Method {
     Kerberos,
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-unsafe fn string(ptr: *const u16) -> String {
+pub(crate) unsafe fn string(ptr: *const u16) -> String {
     if ptr.is_null() {
         return String::new();
     }
@@ -99,7 +99,7 @@ pub fn locate(domain: &Domain) -> Result<Controller> {
         .trim_start_matches('\\')
         .parse()
         .map_err(|_| "域控地址无效")?;
-    if !host.ends_with(&format!(".{}", domain.dns)) {
+    if !crate::domain::dns_name(&host) || !host.ends_with(&format!(".{}", domain.dns)) {
         return Err("域控主机名与目标域不匹配".into());
     }
     Ok(Controller { host, address })

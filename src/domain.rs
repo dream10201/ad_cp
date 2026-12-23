@@ -25,7 +25,7 @@ pub struct Controller {
     pub address: IpAddr,
 }
 
-fn dns_name(name: &str) -> bool {
+pub(crate) fn dns_name(name: &str) -> bool {
     name.len() <= 253
         && name.contains('.')
         && name.bytes().any(|b| b.is_ascii_alphabetic())
