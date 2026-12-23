@@ -25,3 +25,25 @@
 | `%LOCALAPPDATA%\ad_cp\settings.json` | 托盘和刷新设置，已开启提醒的域名、登录名、到期时间和提醒进度 |
 
 默认关闭窗口后保留托盘，右键托盘图标可退出。开机自启默认关闭，开启后在当前用户登录 Windows 时启动到托盘。定时刷新默认每 30 分钟更新本人资料和策略。程序运行期间按上次查询的日期在到期前 7、3、1 天和到期时提醒。
+
+## 容器服务端
+
+服务端支持 Linux ARM64 和 AMD64。默认镜像为 `ghcr.io/dream10201/ad-cp-server:latest`。使用 [compose.yaml](https://github.com/dream10201/ad_cp/releases/latest/download/compose.yaml) 部署。
+
+```sh
+docker compose up -d
+docker compose exec server cat /keys/admin.token
+```
+
+管理台使用 HTTPS，默认端口为 8443。首次启动生成管理口令和自签名证书。可在首次启动前将 `ADCP_HOST` 设为访问域名或 IP。请通过可信渠道核对 `/keys/web.crt` 或使用自有证书和私钥 `/keys/web.crt`、`/keys/web.key`。仅向受信任的管理网络开放。
+
+服务端需要能解析域控主机名。查询到期日和密码策略使用 LDAPS，域控证书须与主机名匹配。使用内部 CA 时将 PEM 证书链放入 `/keys/domain-ca.pem` 并重启。可选的 Kerberos 改密还需要域内 Kerberos DNS 记录或挂载 `/etc/krb5.conf`。
+
+自动改密默认关闭。启用后按服务器时区在计划时间到达后的首次检查执行。预设密码按顺序使用，用完暂停。随机密码可在管理台再次验证管理口令后查看。认证失败或改密结果不明时暂停，需人工核实。其他设备保存的域密码需要同步更新。
+
+| 持久卷 | 内容 |
+| --- | --- |
+| `/data` | SQLite 数据库，账户记录加密保存 |
+| `/keys` | 主密钥、管理口令和证书 |
+
+两个卷需分别保护并配套保留。丢失主密钥将无法恢复密码。

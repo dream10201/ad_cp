@@ -1,0 +1,264 @@
+'use strict'
+const $ = id => document.getElementById(id)
+const fields = $('planForm').elements
+const txt = (id, text) => { $(id).textContent = text }
+const show = (id, visible) => { $(id).hidden = !visible }
+let serverOffset = 0
+const date = seconds => seconds ? new Date((seconds+serverOffset)*1000).toISOString().slice(0,16).replace('T',' ') : '—'
+function node(tag, text) {
+  const el = document.createElement(tag)
+  if (text !== undefined) el.textContent = text
+  return el
+}
+let records = [], selected, editing, command, timer, revealTimer, expireTimer, working = false
+const active = () => records.find(r => r.id === selected)
+function signOut() {
+  document.querySelectorAll('dialog[open]').forEach(d => d.close())
+  records = []
+  selected = null
+  clearTimeout(expireTimer)
+  $('accounts').replaceChildren()
+  $('properties').replaceChildren()
+  show('dashboard',false)
+  show('toast',false)
+  show('signin',true)
+  $('admin').focus()
+}
+async function api(path, input) {
+  const response = await fetch('/api/' + path, {
+    method: input === undefined ? 'GET' : 'POST',
+    headers: {'X-ADCP':'1','Content-Type':'application/json'},
+    body: input === undefined ? undefined : JSON.stringify(input)
+  })
+  if (response.status === 401) {
+    signOut()
+    throw Error('管理口令不正确或登录已过期')
+  }
+  if (!response.ok) throw Error((await response.text()).slice(0,200) || '请求失败')
+  return response.json()
+}
+function notify(text) {
+  clearTimeout(timer)
+  txt('toast',text)
+  show('toast',true)
+  timer = setTimeout(() => show('toast',false),5500)
+}
+async function run(action,form) {
+  if (working) return
+  working = true
+  const error = form?.querySelector('.error')
+  if (error) error.textContent = ''
+  const buttons = [...document.querySelectorAll('button:enabled')]
+  buttons.forEach(b => b.disabled = true)
+  try { await action() }
+  catch(e) {
+    if (error && form.getClientRects().length) error.textContent = e.message
+    else notify(e.message)
+  } finally {
+    buttons.forEach(b => b.disabled = false)
+    working = false
+  }
+}
+function state(r) {
+  if (r.pending) return ['attention','待核实']
+  if (r.report.needs_password || r.report.notification_failed) return ['attention','需处理']
+  if (!r.plan.enabled) return ['','已暂停']
+  return ['good','自动改密中']
+}
+function render() {
+  txt('stats',records.length+' 个账户 · '+ records.filter(r=>r.plan.enabled && !r.pending).length+' 个自动改密 · '+records.filter(r=>r.pending).length+' 个待核实')
+  show('layout',records.length > 0)
+  show('empty',records.length === 0)
+  if (!records.length) return
+  if (!active()) selected = records[0].id
+  $('accounts').replaceChildren(...records.map(r => {
+    const b = node('button'), mark = node('i'), text = node('span')
+    b.setAttribute('aria-current',String(selected===r.id))
+    mark.className = state(r)[0]
+    text.append(node('b',r.plan.user),node('small',r.plan.domain))
+    b.append(mark,text)
+    b.onclick = () => { selected = r.id; render() }
+    return b
+  }))
+  const r = active(), p = r.plan, report = r.report
+  const [color,status] = state(r)
+  $('badge').className = 'badge '+color
+  txt('badge', status)
+  txt('user',p.user+' @ '+p.domain)
+  txt('host',p.host+' · '+p.protocol.toUpperCase())
+  const remaining = Math.ceil((report.expiry - Date.now()/1000)/86400)
+  txt('remaining',!report.expiry ? '—' : remaining<=0 ? '已过期' : '剩余 '+remaining+' 天')
+  txt('expiry',date(report.expiry))
+  txt('due',r.pending ? '待核实' : p.enabled ? (report.due ? date(report.due) : '待检查') : '已暂停')
+  txt('schedule','提前 '+p.days+' 天 · '+p.time)
+  txt('queue',p.mode==='random'?'随机生成':r.remaining+' 组')
+  txt('serial','已改密 '+report.serial+' 次')
+  $('status').className = 'notice '+color
+  txt('status',report.status+(report.notification_failed?' · 企业微信通知发送失败':''))
+  const rows = [
+    ['检查间隔','每 '+p.interval+' 小时'],
+    ['上次检查',date(report.checked)],
+    ['下次检查',p.enabled && !r.pending ? (report.next ? date(report.next) : '等待任务调度') : '—'],
+    ['域上次改密',date(report.last_set)],
+    ['本服务改密',date(report.changed)],
+    ['密码策略',report.policy||'等待查询'],
+    ['企业微信',r.webhook?'已配置':'未配置']
+  ]
+  $('properties').replaceChildren(...rows.flatMap(([key,value])=>[node('dt',key),node('dd',value)]))
+  show('normal',!r.pending)
+  show('resolve',r.pending)
+  show('edit',!r.pending)
+  document.querySelector('[data-act="delete"]').hidden = r.pending
+  document.querySelector('[data-act="pause"]').hidden = !p.enabled
+}
+async function load() {
+  const snapshot = await api('accounts')
+  serverOffset = snapshot.offset
+  records = snapshot.accounts
+  txt('version','v'+snapshot.version)
+  txt('clock','服务器 '+snapshot.time)
+  show('dashboard',true)
+  show('signin',false)
+  render()
+}
+$('loginForm').onsubmit = e => {
+  e.preventDefault()
+  run(async()=>{
+    const token = $('admin').value
+    $('admin').value = ''
+    await api('login',{token})
+    expireTimer = setTimeout(signOut,1800000)
+    await load()
+  },e.target)
+}
+$('logout').onclick = () => run(async()=>{try{await api('logout',{})}finally{signOut()}})
+$('refresh').onclick = () => run(load)
+
+function passwordRow(){
+  if ($('passwords').childElementCount>=100) return
+  const row = node('div'), input = node('input'), remove = node('button','移除')
+  input.type='password'
+  input.placeholder='输入一组待用密码'
+  input.autocomplete='new-password'
+  input.maxLength=256
+  input.required=true
+  remove.type='button'
+  remove.onclick=()=>row.remove()
+  row.className='row'
+  row.append(input,remove)
+  $('passwords').append(row)
+}
+function modeChanged(){
+  const random = fields.mode.value==='random'
+  show('preset',!random)
+  show('randomHelp',random)
+  for(const input of $('passwords').querySelectorAll('input')) input.disabled=random
+}
+function openEditor(record){
+  editing=record
+  $('planForm').reset()
+  $('planForm').querySelector('.error').textContent=''
+  $('passwords').replaceChildren()
+  txt('editorTitle',record?'编辑账户':'添加域账户')
+  for (const [key,value] of Object.entries(record?.plan || {})) {
+    if(key==='enabled') fields.enabled.checked=value
+    else fields[key].value=value
+  }
+  fields.domain.readOnly=fields.user.readOnly=!!record
+  fields.current.required=!record||record.report.needs_password
+  fields.current.placeholder=fields.current.required?'输入当前密码':'留空保持不变，更换域控时必填'
+  fields.webhook.placeholder=record?.webhook?'已设置，留空保持不变':'机器人 key 或完整 Webhook 地址'
+  show('clearRow',record?.webhook)
+  show('replaceRow',record?.remaining > 0)
+  txt('queueHelp',record?.remaining?'已有 '+record.remaining+' 组待用密码。新密码按顺序追加。':'从上至下依次使用，成功后出队，用完暂停。')
+  if(!record) passwordRow()
+  modeChanged()
+  $('editor').showModal()
+}
+$('more').onclick=passwordRow
+fields.mode.onchange=modeChanged
+$('add').onclick=$('first').onclick=()=>openEditor(null)
+$('edit').onclick=()=>openEditor(active())
+document.querySelectorAll('[data-close]').forEach(el=>el.onclick=()=>el.closest('dialog').close())
+$('editor').onclose=()=>{ $('planForm').reset(); $('passwords').replaceChildren(); editing=null }
+$('planForm').onsubmit=e=>{
+  e.preventDefault()
+  run(async()=>{
+    const p = {domain:fields.domain.value.trim(),host:fields.host.value.trim(),user:fields.user.value.trim(),
+      time:fields.time.value,interval:+fields.interval.value,days:+fields.days.value,
+      mode:fields.mode.value,protocol:fields.protocol.value,enabled:fields.enabled.checked}
+    const queue = p.mode==='queue' ? [...$('passwords').querySelectorAll('input')].map(el=>el.value) : []
+    const body = {plan:p,current:fields.current.value||null,revision:editing?.revision||0,
+      webhook:fields.clearHook.checked?'':fields.webhook.value||null,
+      queue:queue.length || fields.replace.checked ? queue : null,
+      append:!!editing && !fields.replace.checked}
+    const result = await api(editing?'accounts/'+editing.id+'/edit':'accounts',body)
+    selected = result.id || editing?.id || selected
+    $('editor').close()
+    await load()
+    notify('账户设置已保存')
+  },e.target)
+}
+
+const prompts = {
+  change:['立即改密','将跳过计划时间，按当前设置提交一次改密。其他设备保存的密码也需要更新。'],
+  reveal:['查看密码','仅在私人环境中查看。密码将在 30 秒后隐藏。'],
+  delete:['删除账户','将删除本服务保存的账户、密码和计划，不会删除域账户。'],
+  applied:['确认新密码生效','待确认密码将成为当前密码。队列模式下消费一组，自动改密保持暂停。'],
+  unchanged:['确认原密码有效','丢弃待确认记录，保留原密码和队列，自动改密保持暂停。']
+}
+async function act(cmd,token){
+  const r=active()
+  const result=await api('accounts/'+r.id+'/'+cmd,{revision:r.revision,token})
+  if(cmd==='reveal'){
+    show('authField',false)
+    show('proceed',false)
+    txt('cancel','关闭')
+    for (const [key,name] of [['current','当前记录'],['pending','待核实的新密码']]) {
+      if (!result[key]) continue
+      const label=node('label',name), input=node('input')
+      input.readOnly=true
+      input.value=result[key]
+      label.append(input)
+      $('secrets').append(label)
+    }
+    show('secrets',true)
+    revealTimer=setTimeout(()=>$('confirm').close(),30000)
+    return
+  }
+  $('confirm').close()
+  await load()
+  notify(result.message||'操作已完成')
+}
+document.querySelectorAll('[data-act]').forEach(el=>el.onclick=()=>{
+  command=el.dataset.act
+  if(['check','pause'].includes(command)) return run(()=>act(command,''))
+  const [title,detail]=prompts[command]
+  txt('actionTitle',title)
+  txt('actionHelp',active().plan.user+' @ '+active().plan.domain+' · '+detail)
+  txt('cancel','取消')
+  txt('proceed',command==='reveal'?'查看':'确认')
+  show('authField',true)
+  show('proceed',true)
+  $('actionForm').querySelector('.error').textContent=''
+  $('confirm').showModal()
+})
+$('actionForm').onsubmit=e=>{
+  e.preventDefault()
+  const token=e.target.elements.auth.value
+  e.target.reset()
+  run(()=>act(command,token),e.target)
+}
+$('confirm').onclose=()=>{
+  clearTimeout(revealTimer)
+  $('secrets').replaceChildren()
+  show('secrets',false)
+  $('actionForm').reset()
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden && $('confirm').open && !$('secrets').hidden) $('confirm').close()
+})
+setInterval(()=>{
+  if(!working&&!document.hidden&&!$('dashboard').hidden&&!document.querySelector('dialog[open]')) run(load)
+},60000)
+load().catch(signOut)

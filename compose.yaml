@@ -1,0 +1,22 @@
+name: ad-cp
+services:
+  server:
+    image: ${ADCP_IMAGE:-ghcr.io/dream10201/ad-cp-server:latest}
+    restart: unless-stopped
+    read_only: true
+    ports:
+      - "${ADCP_PORT:-8443}:8443"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      ADCP_HOST: ${ADCP_HOST:-}
+    volumes:
+      - data:/data
+      - keys:/keys
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  data:
+  keys:

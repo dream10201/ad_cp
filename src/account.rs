@@ -177,9 +177,17 @@ impl Policy {
     }
 
     pub fn preview(&self, user: &str, display: &str, password: &str) -> String {
+        self.precheck(user, display, password).0
+    }
+
+    pub fn precheck(&self, user: &str, display: &str, password: &str) -> (String, bool) {
+        let mut valid = true;
         let length = password.encode_utf16().count();
         let mut rules = vec![match self.length {
-            Some(min) if (length as i64) < min => format!("长度不足 {length}/{min}"),
+            Some(min) if (length as i64) < min => {
+                valid = false;
+                format!("长度不足 {length}/{min}")
+            }
             Some(min) => format!("长度 {length}/{min} ✓"),
             None => format!("长度 {length}"),
         }];
@@ -202,6 +210,7 @@ impl Policy {
             rules.push(if count >= 3 {
                 "字符类别 ✓".into()
             } else {
+                valid = false;
                 format!("字符类别不足 {count}/3")
             });
             let lower = zeroize::Zeroizing::new(password.to_lowercase());
@@ -209,10 +218,11 @@ impl Policy {
                 .chain(display.split([',', '.', '-', '_', ' ', '#', '\t']))
                 .any(|part| part.chars().count() >= 3 && lower.contains(&part.to_lowercase()))
             {
+                valid = false;
                 rules.push("含账户或姓名".into());
             }
         }
-        rules.join("  ·  ")
+        (rules.join("  ·  "), valid)
     }
 }
 

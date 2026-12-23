@@ -2,3 +2,9 @@
 /domain.json
 /ad_cp.exe
 /domains.json
+
+/server/target
+/server/data
+/server/keys
+/.env
+/server/.env

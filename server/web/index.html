@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>域账户助手 · 密码轮换</title>
+<link rel="stylesheet" href="/app.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<symbol id="shield" viewBox="0 0 32 32"><path d="M16 3 28 8v8q-1 8-12 13Q5 24 4 16V8Z" fill="currentColor" stroke="none"/><path d="m10.5 15.8 3.6 3.7 7.7-8" stroke="white" stroke-width="2.8"/></symbol>
+<symbol id="reload" viewBox="0 0 24 24"><path d="M20 4v6h-6M4 20v-6h6M20 10A8.2 8.2 0 0 0 5 7M4 14a8.2 8.2 0 0 0 15 3"/></symbol>
+<symbol id="exit" viewBox="0 0 24 24"><path d="M10 3H4v18h6m-1-9h12m-5-5 5 5-5 5"/></symbol>
+<symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+</svg>
+<main id="signin" hidden>
+<form id="loginForm" autocomplete="off">
+<svg class="logo"><use href="#shield"/></svg>
+<h1>域账户助手</h1>
+<p>登录服务器，管理域账户的密码轮换计划。</p>
+<label>管理口令<input type="password" id="admin" required placeholder="输入服务端管理口令" autocomplete="current-password"></label>
+<p class="error" role="alert"></p>
+<button class="primary">登录管理台</button>
+<small>管理口令与 Windows 域密码相互独立。</small>
+</form>
+</main>
+<div id="dashboard" hidden>
+<header><div class="wrap row">
+<div class="brand"><svg class="logo"><use href="#shield"/></svg>域账户助手<span id="version"></span></div>
+<div class="actions"><span id="clock"></span>
+<button id="logout"><svg><use href="#exit"/></svg>退出</button></div>
+</div></header>
+<main class="wrap">
+<div class="row heading"><div><h1>密码轮换</h1><p id="stats"></p></div>
+<div class="actions"><button id="refresh" aria-label="刷新列表" title="刷新列表"><svg><use href="#reload"/></svg></button>
+<button id="add" class="primary"><svg><use href="#plus"/></svg>添加账户</button></div></div>
+<section id="empty" class="card" hidden>
+<svg class="logo"><use href="#shield"/></svg>
+<h2>还没有域账户</h2>
+<p>添加账户后，可先检查到期时间，再决定是否开启自动改密。</p>
+<button class="primary" id="first">添加第一个账户</button>
+</section>
+<div class="layout" id="layout" hidden>
+<aside class="card"><h3>域账户</h3><nav id="accounts"></nav></aside>
+<section class="card detail">
+<div class="row"><div class="identity"><h2 id="user"></h2><p id="host"></p></div><span class="badge" id="badge"></span></div>
+<div class="metrics">
+<div><small>密码到期</small><strong id="remaining"></strong><small id="expiry"></small></div>
+<div><small>计划改密</small><strong id="due"></strong><small id="schedule"></small></div>
+<div><small>待用密码</small><strong id="queue"></strong><small id="serial"></small></div>
+</div>
+<div class="notice" id="status"></div>
+<div class="row"><h3>轮换设置</h3><button id="edit">编辑设置</button></div>
+<dl id="properties"></dl>
+<div id="normal" class="actions"><button data-act="check">检查到期日</button><button data-act="pause">暂停自动改密</button><button data-act="change" class="primary">立即改密</button></div>
+<div id="resolve" hidden><p>上次请求的结果未确认。请核实域账户实际状态，再选择对应结果。确认后仍保持暂停。</p>
+<div class="actions"><button data-act="unchanged">已确认原密码有效</button><button data-act="applied">已确认新密码生效</button></div></div>
+<div class="row footer"><button data-act="reveal" class="link">查看密码</button><button data-act="delete" class="link danger">删除账户</button></div>
+</section></div>
+</main></div>
+<dialog id="editor">
+<form id="planForm" autocomplete="off">
+<div class="row"><h2 id="editorTitle"></h2><button type="button" data-close class="close" aria-label="关闭">×</button></div>
+<div class="grid">
+<label>域名<input name="domain" placeholder="corp.example.com" required></label>
+<label>域登录名<input name="user" placeholder="zhangsan" maxlength="20" required></label>
+<label>可写域控主机名<input name="host" placeholder="dc01.corp.example.com" required></label>
+<label>当前域密码<input type="password" name="current" maxlength="256" placeholder="输入当前密码" autocomplete="new-password"></label>
+</div>
+<small>查询使用 LDAPS。域控证书必须受服务器信任，且主机名与证书匹配。</small>
+<div class="grid">
+<label>改密方式<select name="protocol"><option value="ldaps">LDAPS</option><option value="kerberos">Kerberos</option></select></label>
+<label>密码来源<select name="mode"><option value="queue">预设密码队列</option><option value="random">安全随机生成</option></select></label>
+</div>
+<section id="preset">
+<div class="row"><h3>待用密码</h3><button id="more" type="button">＋ 添加一组</button></div>
+<div id="passwords"></div>
+<small id="queueHelp"></small>
+<label class="toggle" id="replaceRow" hidden><input type="checkbox" name="replace">用本次输入替换剩余队列</label>
+</section>
+<small id="randomHelp" hidden>每次生成至少 24 位随机密码。改密后可用管理口令查看新密码。</small>
+<div class="row auto"><h3>自动改密</h3><label class="toggle"><input type="checkbox" name="enabled">启用</label></div>
+<div class="grid thirds">
+<label>到期前（天）<input type="number" name="days" min="1" max="90" value="3" required></label>
+<label>执行时间<input type="time" name="time" value="09:00" required></label>
+<label>检查间隔（小时）<input type="number" name="interval" min="1" max="24" value="6" required></label>
+</div>
+<small>按服务器时区执行。已到计划时间的账户会在下次检查时改密。</small>
+<label>企业微信机器人密钥（选填）<input type="password" name="webhook" placeholder="填写机器人 key 或完整 Webhook 地址" autocomplete="new-password"></label>
+<label class="toggle" id="clearRow" hidden><input type="checkbox" name="clearHook">移除已配置的通知</label>
+<p class="error" role="alert"></p>
+<div class="actions end"><button type="button" data-close>取消</button><button class="primary">保存设置</button></div>
+</form></dialog>
+<dialog id="confirm"><form id="actionForm" autocomplete="off">
+<h2 id="actionTitle"></h2><p id="actionHelp"></p>
+<label id="authField">再次输入管理口令<input type="password" name="auth" autocomplete="off"></label>
+<div id="secrets" hidden></div>
+<p class="error" role="alert"></p>
+<div class="actions end"><button type="button" id="cancel" data-close>取消</button><button id="proceed" class="primary">确认</button></div>
+</form></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

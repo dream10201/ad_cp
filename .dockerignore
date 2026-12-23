@@ -1,0 +1,7 @@
+**
+!src/account.rs
+!src/domain.rs
+!server/Cargo.toml
+!server/Cargo.lock
+!server/src/**
+!server/web/**

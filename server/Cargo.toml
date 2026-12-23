@@ -1,0 +1,29 @@
+[package]
+name = "ad_cp-server"
+version = "0.0.2"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum = "0.8"
+axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
+chrono = "0.4"
+ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
+rcgen = { version = "0.14", features = ["zeroize"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+ring = "0.17"
+rusqlite = { version = "0.43", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "process", "io-util", "signal"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+strip = true
