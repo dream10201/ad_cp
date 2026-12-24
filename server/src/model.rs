@@ -35,7 +35,7 @@ pub struct Plan {
     pub time: String,
 }
 
-#[derive(Default, Serialize, Deserialize, ZeroizeOnDrop)]
+#[derive(Clone, Default, Serialize, Deserialize, ZeroizeOnDrop)]
 pub struct Secrets {
     pub current: String,
     pub queue: Vec<String>,
@@ -56,7 +56,7 @@ pub struct Edit {
     pub webhook: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Report {
     pub checked: Option<i64>,
     pub expiry: Option<i64>,
@@ -72,7 +72,7 @@ pub struct Report {
     pub previous_set: Option<i64>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
     pub id: String,
     pub revision: i64,

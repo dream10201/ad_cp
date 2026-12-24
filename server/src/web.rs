@@ -116,7 +116,7 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> impl IntoResponse
 async fn list(State(app): State<App>) -> HttpResult<Json<Value>> {
     let rows = app.engine.store.all().map_err(bad)?;
     Ok(Json(
-        json!({"accounts":rows.iter().map(Record::view).collect::<Vec<_>>(),
+        json!({"accounts":rows.iter().map(|r| r.view()).collect::<Vec<_>>(),
         "offset":chrono::Local::now().offset().local_minus_utc(),
         "time":chrono::Local::now().format("%Y-%m-%d %H:%M %:z").to_string(),
         "version":env!("CARGO_PKG_VERSION")}),

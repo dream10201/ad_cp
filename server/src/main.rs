@@ -1,6 +1,7 @@
 #[path = "../../src/account.rs"]
 pub mod account;
 mod ad;
+mod config;
 #[path = "../../src/domain.rs"]
 pub mod domain;
 mod engine;
@@ -8,48 +9,32 @@ mod model;
 mod vault;
 mod web;
 
-use axum_server::tls_rustls::{RustlsConfig, bind_rustls};
+use axum_server::tls_rustls::bind_rustls;
 use engine::Engine;
-use std::{env, fs, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{env, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
-use zeroize::Zeroizing;
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let data = PathBuf::from(env::var_os("ADCP_DATA").unwrap_or_else(|| "data".into()));
     let keys = PathBuf::from(env::var_os("ADCP_KEYS").unwrap_or_else(|| "keys".into()));
-    fs::create_dir_all(&data)?;
-    fs::create_dir_all(&keys)?;
-    if data.canonicalize()? == keys.canonicalize()? {
-        return Err("数据卷和密钥卷不能相同".into());
-    }
-    let store = vault::Store::open(&data, &keys)?;
-    let token = keys.join("admin.token");
-    if !token.exists() {
-        vault::create(&token, vault::token()?.as_bytes())?;
-    }
-    let admin = Zeroizing::new(fs::read_to_string(token)?.trim().to_string());
-    if admin.len() < 32 || admin.len() > 256 || !admin.bytes().all(|v| v.is_ascii_graphic()) {
-        return Err("admin.token 应为 32 至 256 个可见 ASCII 字符".into());
-    }
-    let cert = keys.join("web.crt");
-    let key = keys.join("web.key");
-    if !cert.exists() && !key.exists() {
-        let mut names = vec!["localhost".to_string(), "127.0.0.1".to_string()];
-        if let Ok(host) = env::var("ADCP_HOST")
-            && !host.is_empty()
-        {
-            names.push(host);
+    let args: Vec<_> = env::args().skip(1).collect();
+    if !args.is_empty() {
+        match args.as_slice() {
+            [cmd] if cmd == "admin-token" => {
+                println!("{}", vault::read_config(&data, &keys)?.admin)
+            }
+            [cmd] if cmd == "web-cert" => print!("{}", vault::read_config(&data, &keys)?.cert),
+            [cmd] if cmd == "migrate-key" => vault::migrate_key(&data, &keys)?,
+            _ => return Err("用法：ad_cp-server [admin-token | web-cert | migrate-key]".into()),
         }
-        let pair = rcgen::generate_simple_self_signed(names)?;
-        vault::create(&key, pair.signing_key.serialize_pem().as_bytes())?;
-        vault::create(&cert, pair.cert.pem().as_bytes())?;
+        return Ok(());
     }
-    let https = RustlsConfig::from_pem_file(cert, key).await?;
+    let (store, config::Runtime { admin, https, tls }) = vault::Store::open(&data, &keys).await?;
     let engine = Arc::new(Engine {
         store,
         gate: Arc::new(Mutex::new(())),
-        tls: ad::tls(&keys.join("domain-ca.pem"))?,
+        tls,
         client: reqwest::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())

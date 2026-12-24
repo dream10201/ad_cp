@@ -32,18 +32,31 @@
 
 ```sh
 docker compose up -d
-docker compose exec server cat /keys/admin.token
+docker compose exec server /ad_cp-server admin-token
+docker compose exec -T server /ad_cp-server web-cert > web.crt
 ```
 
-管理台使用 HTTPS，默认端口为 8443。首次启动生成管理口令和自签名证书。可在首次启动前将 `ADCP_HOST` 设为访问域名或 IP。请通过可信渠道核对 `/keys/web.crt` 或使用自有证书和私钥 `/keys/web.crt`、`/keys/web.key`。仅向受信任的管理网络开放。
+管理台使用 HTTPS，默认端口为 8443。首次启动生成管理口令和自签名证书。可在首次启动前将 `ADCP_HOST` 设为访问域名或 IP。请通过可信渠道核对导出的 `web.crt`。仅向受信任的管理网络开放。
 
-服务端需要能解析域控主机名。查询到期日和密码策略使用 LDAPS，域控证书须与主机名匹配。使用内部 CA 时将 PEM 证书链放入 `/keys/domain-ca.pem` 并重启。可选的 Kerberos 改密还需要域内 Kerberos DNS 记录或挂载 `/etc/krb5.conf`。
+服务端需要能解析域控主机名。查询到期日和密码策略使用 LDAPS，域控证书须与主机名匹配。可选的 Kerberos 改密还需要域内 Kerberos DNS 记录或挂载 `/etc/krb5.conf`。
 
-自动改密默认关闭。启用后按服务器时区在计划时间到达后的首次检查执行。预设密码按顺序使用，用完暂停。随机密码可在管理台再次验证管理口令后查看。认证失败或改密结果不明时暂停，需人工核实。其他设备保存的域密码需要同步更新。
+Compose 自动创建两个持久卷。服务启动时解密到内存并恢复定时任务，无需登录管理台。
 
 | 持久卷 | 内容 |
 | --- | --- |
-| `/data` | SQLite 数据库，账户记录加密保存 |
-| `/keys` | 主密钥、管理口令和证书 |
+| `/data` | `vault/` 下的服务配置和账户文件，分别使用 AES-256-GCM 加密 |
+| `/keys` | 自动生成的 32 字节主密钥 `master.key` |
 
-两个卷需分别保护并配套保留。丢失主密钥将无法恢复密码。
+请分别备份并保护两个卷，丢失密钥无法恢复数据。密钥目录须独立于数据目录，目录和密钥文件须归服务用户所有，权限分别为 `0700` 和 `0600`。请勿与其他用户共用服务账户或 Docker 管理权限。
+
+从旧版升级前请停服备份。双卷部署沿用两个原始卷，首次启动成功后自动移除已迁移的 `accounts.db` 和导入文件。若旧数据卷内有 `/data/master.key`，请使用新版双卷配置在停服状态下执行 `docker compose run --rm server migrate-key`，以新密钥重新加密所有文件，再启动服务。
+
+更新配置时，将下列普通文件放入 `/keys` 并重启。导入成功后会删除源文件。
+
+| 导入文件 | 内容 |
+| --- | --- |
+| `admin.token` | 32 至 256 个可见 ASCII 字符的管理口令 |
+| `web.crt`、`web.key` | 配套的 HTTPS 证书链和私钥，PEM 格式 |
+| `domain-ca.pem` | LDAPS 使用的内部 CA 证书链，PEM 格式。写入 `system` 可恢复系统信任库 |
+
+自动改密默认关闭。启用后按服务器时区在计划时间到达后的首次检查执行。预设密码按顺序使用，用完暂停。随机密码可在管理台再次验证管理口令后查看。认证失败或改密结果不明时暂停，需人工核实。其他设备保存的域密码需要同步更新。

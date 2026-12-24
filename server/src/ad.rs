@@ -2,7 +2,7 @@ use crate::account::{Entry, Policy, escape};
 use crate::model::{Protocol, Record, Result};
 use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, Mod, Scope, SearchEntry, SearchOptions};
 use rustls::pki_types::{CertificateDer, pem::PemObject};
-use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 use zeroize::Zeroizing;
 
@@ -36,10 +36,10 @@ const PERSONAL: &[&str] = &[
 
 pub type Tls = Arc<rustls::ClientConfig>;
 
-pub fn tls(ca: &Path) -> Result<Tls> {
+pub fn tls(ca: Option<&str>) -> Result<Tls> {
     let mut roots = rustls::RootCertStore::empty();
-    if ca.exists() {
-        for cert in CertificateDer::pem_file_iter(ca).map_err(|_| "无法读取域 CA")? {
+    if let Some(ca) = ca {
+        for cert in CertificateDer::pem_slice_iter(ca.as_bytes()) {
             roots
                 .add(cert.map_err(|_| "域 CA 格式无效")?)
                 .map_err(|_| "域 CA 无效")?;

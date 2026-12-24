@@ -68,14 +68,22 @@ jobs:
         run: |
           docker buildx build --load --provenance=false --file server/Dockerfile --tag "$IMAGE:$GITHUB_REF_NAME" .
           test "$(docker inspect --format '{{.Architecture}}' "$IMAGE:$GITHUB_REF_NAME")" = "$ARCH"
-          docker run --detach --name adcp --publish 127.0.0.1:8443:8443 --read-only --tmpfs /tmp --cap-drop ALL "$IMAGE:$GITHUB_REF_NAME"
-          trap 'docker logs adcp; docker rm -fv adcp' EXIT
-          for _ in {1..20}; do
-            if docker cp adcp:/keys/web.crt web.crt 2>/dev/null; then break; fi
-            sleep 1
+          data=$(docker volume create)
+          keys=$(docker volume create)
+          trap 'docker logs adcp; docker rm -fv adcp; docker volume rm "$data" "$keys"' EXIT
+          for run in first restored; do
+            docker run --detach --name adcp --volume "$data:/data" --volume "$keys:/keys" --publish 127.0.0.1:8443:8443 --read-only --tmpfs /tmp --cap-drop ALL "$IMAGE:$GITHUB_REF_NAME"
+            for _ in {1..20}; do
+              if docker exec adcp /ad_cp-server web-cert > "$run.crt" 2>/dev/null; then break; fi
+              sleep 1
+            done
+            docker exec adcp sh -c 'test -s /keys/master.key && test -s /data/vault/config.enc && test ! -e /data/master.key && test ! -e /keys/admin.token && test ! -e /keys/web.key'
+            docker exec --user 10002:10002 adcp sh -c 'test ! -r /keys/master.key'
+            curl --fail --retry 5 --retry-connrefused --cacert first.crt https://127.0.0.1:8443/health
+            if [ "$run" = first ]; then docker rm -f adcp; fi
           done
-          curl --fail --retry 5 --retry-connrefused --cacert web.crt https://127.0.0.1:8443/health
-          test "$(curl --silent --cacert web.crt --output /dev/null --write-out '%{http_code}' https://127.0.0.1:8443/api/accounts)" = 401
+          cmp first.crt restored.crt
+          test "$(curl --silent --cacert first.crt --output /dev/null --write-out '%{http_code}' https://127.0.0.1:8443/api/accounts)" = 401
           docker cp adcp:/ad_cp-server "ad_cp-server-linux-$ARCH"
           docker save "$IMAGE:$GITHUB_REF_NAME" | gzip -1 > "ad_cp-server-$ARCH.tar.gz"
       - uses: actions/upload-artifact@v7
