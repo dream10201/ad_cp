@@ -220,7 +220,14 @@ async fn action(
     r.check_revision(input.revision).map_err(bad)?;
     if matches!(
         command.as_str(),
-        "change" | "reveal" | "applied" | "unchanged" | "delete" | "bind-wifi" | "sync-wifi"
+        "change"
+            | "reveal"
+            | "reveal-queue"
+            | "applied"
+            | "unchanged"
+            | "delete"
+            | "bind-wifi"
+            | "sync-wifi"
     ) && !app.auth.lock().unwrap().authorized(&input.token)
     {
         return Err(bad("管理口令不正确"));
@@ -264,6 +271,7 @@ async fn action(
             };
             return Ok(Json(json!({"message":message})));
         }
+        "reveal-queue" if !r.pending() => return Ok(Json(json!({"queue":r.secrets.queue}))),
         "reveal" => {
             return Ok(Json(
                 json!({"current":r.secrets.current,"pending":r.secrets.pending}),
@@ -346,7 +354,8 @@ mod tests {
         let (store, runtime) = Store::open(&data, &keys).await.unwrap();
         let original = read_config(&data, &keys).unwrap();
         let old = &original.admin;
-        let new = token().unwrap();
+        assert_eq!(old.len(), 12);
+        let new = token().unwrap()[..12].to_owned();
         let mut auth = Auth {
             admin: runtime.admin,
             sessions: HashMap::new(),
@@ -362,7 +371,7 @@ mod tests {
         for input in [
             change("incorrect", &new),
             change(old, old),
-            change(old, &new[..31]),
+            change(old, &new[..11]),
             change(old, &"a".repeat(257)),
             change(old, &format!("{new} ")),
         ] {

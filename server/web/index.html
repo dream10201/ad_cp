@@ -78,8 +78,8 @@
 <h2 id="adminTitle">修改管理口令</h2>
 <p>仅修改管理台口令。保存后，所有设备都需要重新登录。</p>
 <div class="password"><label for="oldAdmin">当前管理口令</label><input id="oldAdmin" type="password" autocomplete="current-password" required></div>
-<div class="password"><label for="newAdmin">新管理口令</label><input id="newAdmin" type="password" autocomplete="new-password" required minlength="32" maxlength="256" aria-describedby="adminRule"></div>
-<small id="adminRule">使用 32 至 256 个英文字母、数字或半角符号，不含空格。</small>
+<div class="password"><label for="newAdmin">新管理口令</label><input id="newAdmin" type="password" autocomplete="new-password" required minlength="12" maxlength="256" aria-describedby="adminRule"></div>
+<small id="adminRule">使用 12 至 256 个英文字母、数字或半角符号，不含空格。</small>
 <div class="password"><label for="repeatAdmin">确认新管理口令</label><input id="repeatAdmin" type="password" autocomplete="new-password" required></div>
 <p class="error" role="alert"></p>
 <div class="actions end"><button type="button" data-close>取消</button><button class="primary">保存并退出</button></div>
@@ -93,16 +93,15 @@
 <label>可写域控主机名<input name="host" placeholder="dc01.corp.example.com" required></label>
 <div class="password"><label for="current">当前域密码</label><input type="password" id="current" name="current" maxlength="256" placeholder="输入当前密码" autocomplete="new-password"></div>
 </div>
-<small>查询使用 LDAPS。域控证书必须受服务器信任，且主机名与证书匹配。</small>
 <div class="grid">
-<label>改密方式<select name="protocol"><option value="ldaps">LDAPS</option><option value="kerberos">Kerberos</option></select></label>
+<label>连接与改密方式<select name="protocol" aria-describedby="protocolHelp"><option value="ldaps">LDAPS 636</option><option value="sasl">LDAP 389 + Kerberos</option><option value="kerberos">LDAPS 查询 + Kerberos 改密</option></select></label>
 <label>密码来源<select name="mode"><option value="queue">预设密码队列</option><option value="random">安全随机生成</option></select></label>
 </div>
+<small id="protocolHelp"></small>
 <section id="preset">
 <div class="row"><h3>待用密码</h3><button id="more" type="button">＋ 添加一组</button></div>
 <div id="passwords"></div>
 <small id="queueHelp"></small>
-<label class="toggle" id="replaceRow" hidden><input type="checkbox" name="replace">用本次输入替换剩余队列</label>
 </section>
 <small id="randomHelp" hidden>每次生成至少 24 位随机密码。改密后可用管理口令查看新密码。</small>
 <div class="row auto"><h3>自动改密</h3><label class="toggle"><input type="checkbox" name="enabled">启用</label></div>

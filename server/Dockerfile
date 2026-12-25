@@ -1,5 +1,5 @@
-FROM rust:1-alpine AS build
-RUN apk add --no-cache build-base
+FROM rust:1-slim-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends libclang-dev libkrb5-dev pkg-config
 WORKDIR /src
 COPY src/account.rs src/domain.rs src/
 COPY server/Cargo.toml server/Cargo.lock server/
@@ -8,9 +8,11 @@ COPY server/web server/web
 WORKDIR /src/server
 RUN cargo test --release --locked && cargo build --release --locked
 
-FROM alpine:3.23
+FROM debian:bookworm-slim
 LABEL org.opencontainers.image.source="https://github.com/dream10201/ad_cp"
-RUN apk add --no-cache ca-certificates tzdata krb5 \
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates tzdata krb5-user \
+    && rm -r /var/lib/apt/lists/* \
     && mkdir -p /data /keys \
     && chown 10001:10001 /data /keys \
     && chmod 700 /data /keys

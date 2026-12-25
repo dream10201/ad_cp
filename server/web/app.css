@@ -90,7 +90,9 @@ dialog small{margin-top:-8px}
 .thirds{grid-template-columns:repeat(3,minmax(0,1fr))}
 #preset{display:grid;gap:12px}
 #more,#passwords .row>button{padding:7px 10px}
-#passwords .row{margin-bottom:10px}
+#passwords{counter-reset:position}
+#passwords .row{margin-bottom:10px;counter-increment:position}
+#passwords .row::before{content:counter(position);color:var(--muted);font-variant-numeric:tabular-nums}
 #passwords .password{flex:1}
 .toggle{display:flex;align-items:center;gap:8px;cursor:pointer}
 .toggle input{width:17px;height:17px;accent-color:var(--blue);margin:0}

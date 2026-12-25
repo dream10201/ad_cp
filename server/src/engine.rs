@@ -123,10 +123,11 @@ impl Engine {
                         r.report.needs_password = true;
                         r.pause("目录认证未成功，请核实账户状态及当前密码");
                     }
-                    Failure::Network => {
+                    Failure::Network(message) => {
                         r.report.next = Utc::now().timestamp() + i64::from(r.plan.interval) * 3600;
-                        r.report.status = "无法建立 LDAPS 连接，请检查内网、域控和 CA 证书".into();
+                        r.report.status = message.into();
                     }
+                    Failure::Kerberos(message) => r.pause(message),
                     Failure::Read => r.pause("无法读取本人的域账户或到期信息，请检查目录权限"),
                 }
                 return self.alert(r).await;

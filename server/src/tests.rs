@@ -1,5 +1,5 @@
 use crate::account::{Entry, Policy};
-use crate::model::{Edit, Mode, Plan, Protocol, Record};
+use crate::model::{Edit, Mode, Plan, Protocol, QueueEntry, Record};
 use crate::vault::Store;
 use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::TempDir;
@@ -25,7 +25,10 @@ fn edit() -> Edit {
         },
         revision: 0,
         current: Some("current-test-only".into()),
-        queue: Some(vec!["First-Sample-123".into(), "Second-Sample-123".into()]),
+        queue: Some(vec![
+            QueueEntry::New("First-Sample-123".into()),
+            QueueEntry::New("Second-Sample-123".into()),
+        ]),
         append: false,
         webhook: None,
     }
@@ -114,12 +117,58 @@ fn successful_change_consumes_once_and_rejects_stale_expiry() {
 }
 
 #[test]
+fn switching_to_sasl_preserves_the_account_and_password_queue() {
+    for previous in [Protocol::Ldaps, Protocol::Kerberos] {
+        let mut original = edit();
+        original.plan.protocol = previous;
+        let saved = Record::edit(None, original).unwrap();
+        let mut update = edit();
+        update.plan.protocol = serde_json::from_str(r#""sasl""#).unwrap();
+        update.current = None;
+        update.queue = None;
+        let updated = Record::edit(Some(saved.clone()), update).unwrap();
+        assert!(updated.plan.protocol == Protocol::Sasl);
+        assert_eq!(updated.id, saved.id);
+        assert_eq!(updated.secrets.current, saved.secrets.current);
+        assert_eq!(updated.secrets.queue, saved.secrets.queue);
+    }
+}
+
+#[test]
+fn editing_saved_passwords_preserves_order_and_rejects_stale_references() {
+    let mut r = Record::edit(None, edit()).unwrap();
+    r.revision = 2;
+    let update = |revision, queue| Edit {
+        current: None,
+        revision,
+        queue: Some(serde_json::from_str(queue).unwrap()),
+        ..edit()
+    };
+    for (revision, queue) in [(1, "[0]"), (2, "[2]"), (2, "[1,1]"), (2, "[]")] {
+        assert!(Record::edit(Some(r.clone()), update(revision, queue)).is_err());
+    }
+    let saved = Record::edit(Some(r.clone()), update(2, "[0,1]")).unwrap();
+    assert_eq!(saved.secrets.queue, r.secrets.queue);
+    let edited = Record::edit(Some(saved), update(2, r#"["first",1,"last"]"#)).unwrap();
+    assert_eq!(edited.secrets.queue, ["first", "Second-Sample-123", "last"]);
+    let mut clear = update(2, "[]");
+    clear.plan.enabled = false;
+    assert!(
+        Record::edit(Some(edited), clear)
+            .unwrap()
+            .secrets
+            .queue
+            .is_empty()
+    );
+}
+
+#[test]
 fn invalid_plans_and_credential_redirects_are_rejected() {
     let mut e = edit();
     e.plan.host = "unrelated.example".into();
     assert!(Record::edit(None, e).is_err());
     let mut e = edit();
-    e.queue = Some(vec!["current-test-only".into()]);
+    e.queue = Some(vec![QueueEntry::New("current-test-only".into())]);
     assert!(Record::edit(None, e).is_err());
     let r = Record::edit(None, edit()).unwrap();
     let mut e = edit();

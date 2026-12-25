@@ -1,4 +1,7 @@
-use crate::{ad, model::Result, vault};
+use crate::{
+    ad,
+    model::{Result, generated},
+};
 use axum_server::tls_rustls::RustlsConfig;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -67,7 +70,7 @@ impl Config {
             config.admin.zeroize();
             config.admin.push_str(Zeroizing::new(admin).trim());
         } else if first {
-            config.admin = vault::token()?;
+            config.admin = generated(12)?;
         }
         let cert = files.read(keys, "web.crt")?;
         let key = files.read(keys, "web.key")?;
@@ -98,8 +101,8 @@ impl Config {
     }
 
     pub fn validate_admin(admin: &str) -> Result<()> {
-        if !(32..=256).contains(&admin.len()) || !admin.bytes().all(|v| v.is_ascii_graphic()) {
-            return Err("管理口令应为 32 至 256 个可见 ASCII 字符");
+        if !(12..=256).contains(&admin.len()) || !admin.bytes().all(|v| v.is_ascii_graphic()) {
+            return Err("管理口令应为 12 至 256 个可见 ASCII 字符");
         }
         Ok(())
     }

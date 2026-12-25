@@ -20,11 +20,15 @@ function addEye(input) {
   const button = $('eye').content.firstElementChild.cloneNode(true)
   input.spellcheck = false
   input.autocapitalize = 'none'
-  button.onclick = () => setVisible(input, input.type === 'password')
+  button.onclick = () => {
+    if (input.hasAttribute('data-saved') && !input.value) return confirmAction('reveal-queue',input)
+    setVisible(input, input.type === 'password')
+  }
   input.after(button)
 }
-function maskPasswords() {
-  document.querySelectorAll('.password input[type=text]').forEach(input => setVisible(input,false))
+function maskPasswords(event) {
+  const root = event?.target || document
+  root.querySelectorAll('.password input[type=text]').forEach(input => setVisible(input,false))
 }
 document.querySelectorAll('.password input').forEach(addEye)
 document.addEventListener('submit',maskPasswords,true)
@@ -138,7 +142,7 @@ function render() {
   $('badge').className = 'badge '+color
   txt('badge', status)
   txt('user',p.user+' @ '+p.domain)
-  txt('host',p.host+' · '+p.protocol.toUpperCase())
+  txt('host',p.host+' · '+fields.protocol.querySelector('option[value="'+p.protocol+'"]').textContent)
   const remaining = Math.ceil((report.expiry - Date.now()/1000)/86400)
   txt('remaining',!report.expiry ? '—' : remaining<=0 ? '已过期' : '剩余 '+remaining+' 天')
   txt('expiry',date(report.expiry))
@@ -204,14 +208,31 @@ $('adminForm').onsubmit = e => {
   },e.target)
 }
 
-function passwordRow(){
+let queueTarget, queueTimer
+function clearSavedPasswords(){
+  clearTimeout(queueTimer)
+  for(const input of $('passwords').querySelectorAll('input')){
+    if(input.hasAttribute('data-saved')) input.value=''
+    if(input.type==='text') setVisible(input,false)
+  }
+}
+function passwordRow(index){
   if ($('passwords').childElementCount>=100) return
   const row = node('div'), field = node('div'), input = node('input'), remove = node('button','移除')
   input.type='password'
   input.placeholder='输入一组待用密码'
   input.autocomplete='new-password'
   input.maxLength=256
-  input.required=true
+  if(index===undefined) input.required=true
+  else {
+    input.dataset.saved=index
+    input.placeholder='••••••••'
+    input.oninput=()=>{
+      delete input.dataset.saved
+      input.required=true
+      input.placeholder='输入一组待用密码'
+    }
+  }
   remove.type='button'
   remove.onclick=()=>row.remove()
   row.className='row'
@@ -223,9 +244,16 @@ function passwordRow(){
 }
 function modeChanged(){
   const random = fields.mode.value==='random'
-  show('preset',!random)
+  const visible = !random || editing?.remaining>0
+  show('preset',visible)
   show('randomHelp',random)
-  for(const input of $('passwords').querySelectorAll('input')) input.disabled=random
+  txt('queueHelp',random?'随机模式下保留队列，不使用待用密码。':'从上至下依次使用，成功后出队，用完暂停。')
+  for(const input of $('passwords').querySelectorAll('input')) input.disabled=!visible
+}
+function protocolChanged(){
+  txt('protocolHelp',fields.protocol.value==='sasl'
+    ? '通过 Kerberos 认证，查询和改密均使用签名加密的 LDAP 389。请确保能解析域控、找到 KDC 且系统时间同步。'
+    : '查询使用 LDAPS 636。域控证书必须受服务器信任，且主机名与证书匹配。')
 }
 function openEditor(record){
   editing=record
@@ -242,29 +270,31 @@ function openEditor(record){
   fields.current.placeholder=fields.current.required?'输入当前密码':'留空保持不变，更换域控时必填'
   fields.webhook.placeholder=record?.webhook?'已设置，留空保持不变':'机器人 key 或完整 Webhook 地址'
   show('clearRow',record?.webhook)
-  show('replaceRow',record?.remaining > 0)
-  txt('queueHelp',record?.remaining?'已有 '+record.remaining+' 组待用密码。新密码按顺序追加。':'从上至下依次使用，成功后出队，用完暂停。')
-  if(!record) passwordRow()
+  if(record) {
+    for(let i=0;i<record.remaining;i++) passwordRow(i)
+  } else passwordRow()
+  protocolChanged()
   modeChanged()
   $('editor').showModal()
 }
-$('more').onclick=passwordRow
+$('more').onclick=()=>passwordRow()
 fields.mode.onchange=modeChanged
+fields.protocol.onchange=protocolChanged
 $('add').onclick=$('first').onclick=()=>openEditor(null)
 $('edit').onclick=()=>openEditor(active())
 document.querySelectorAll('[data-close]').forEach(el=>el.onclick=()=>el.closest('dialog').close())
-$('editor').onclose=()=>{ $('planForm').reset(); $('passwords').replaceChildren(); editing=null }
+$('editor').onclose=()=>{ clearTimeout(queueTimer); $('planForm').reset(); $('passwords').replaceChildren(); editing=null }
 $('planForm').onsubmit=e=>{
   e.preventDefault()
   run(async()=>{
     const p = {domain:fields.domain.value.trim(),host:fields.host.value.trim(),user:fields.user.value.trim(),
       time:fields.time.value,interval:+fields.interval.value,days:+fields.days.value,
       mode:fields.mode.value,protocol:fields.protocol.value,enabled:fields.enabled.checked}
-    const queue = p.mode==='queue' ? [...$('passwords').querySelectorAll('input')].map(el=>el.value) : []
+    const queue = $('preset').hidden ? null : [...$('passwords').querySelectorAll('input')].map(
+      el=>el.hasAttribute('data-saved') ? Number(el.dataset.saved) : el.value)
     const body = {plan:p,current:fields.current.value||null,revision:editing?.revision||0,
       webhook:fields.clearHook.checked?'':fields.webhook.value||null,
-      queue:queue.length || fields.replace.checked ? queue : null,
-      append:!!editing && !fields.replace.checked}
+      queue}
     const result = await api(editing?'accounts/'+editing.id+'/edit':'accounts',body)
     selected = result.id || editing?.id || selected
     $('editor').close()
@@ -274,6 +304,7 @@ $('planForm').onsubmit=e=>{
 }
 
 const prompts = {
+  'reveal-queue':['查看待用密码','验证后可在 30 秒内逐条查看，切到后台会立即隐藏。'],
   'bind-wifi':['保存 Wi-Fi 绑定',''],
   'sync-wifi':['立即同步 Wi-Fi','用当前已保存的域密码更新 Wi-Fi。不会向域控提交改密请求。'],
   change:['立即改密','将跳过计划时间，按当前设置提交一次改密。其他设备保存的密码也需要更新。'],
@@ -283,10 +314,20 @@ const prompts = {
   unchanged:['确认原密码有效','丢弃待确认记录，保留原密码和队列，自动改密保持暂停。']
 }
 async function act(cmd,token){
-  const r=active()
+  const r=cmd==='reveal-queue'?editing:active()
   const input={revision:r.revision,token}
   if (cmd==='bind-wifi') input.wifi=$('wifiProfile').value
   const result=await api('accounts/'+r.id+'/'+cmd,input)
+  if(cmd==='reveal-queue'){
+    if(!$('confirm').open || document.hidden || !queueTarget?.isConnected) return
+    for(const input of $('passwords').querySelectorAll('[data-saved]')){
+      input.value=result.queue[input.dataset.saved]
+    }
+    setVisible(queueTarget,true)
+    queueTimer=setTimeout(clearSavedPasswords,30000)
+    $('confirm').close()
+    return
+  }
   if(cmd==='reveal'){
     show('authField',false)
     show('proceed',false)
@@ -307,8 +348,9 @@ async function act(cmd,token){
   await load()
   notify(result.message||'操作已完成')
 }
-document.querySelectorAll('[data-act]').forEach(el=>el.onclick=()=>{
-  command=el.dataset.act
+function confirmAction(cmd,field){
+  command=cmd
+  queueTarget=field
   if(['check','pause'].includes(command)) return run(()=>act(command,''))
   const [title,help]=prompts[command]
   const target=profiles[$('wifiProfile').value]
@@ -318,12 +360,13 @@ document.querySelectorAll('[data-act]').forEach(el=>el.onclick=()=>{
   txt('actionTitle',title)
   txt('actionHelp',active().plan.user+' @ '+active().plan.domain+' · '+detail)
   txt('cancel','取消')
-  txt('proceed',command==='reveal'?'查看':'确认')
+  txt('proceed',command==='reveal'||queueTarget?'查看':'确认')
   show('authField',true)
   show('proceed',true)
   $('actionForm').querySelector('.error').textContent=''
   $('confirm').showModal()
-})
+}
+document.querySelectorAll('[data-act]').forEach(el=>el.onclick=()=>confirmAction(el.dataset.act))
 $('actionForm').onsubmit=e=>{
   e.preventDefault()
   const token=e.target.elements.auth.value
@@ -331,6 +374,7 @@ $('actionForm').onsubmit=e=>{
   run(()=>act(command,token),e.target)
 }
 $('confirm').onclose=()=>{
+  queueTarget=null
   clearTimeout(revealTimer)
   $('secrets').replaceChildren()
   show('secrets',false)
@@ -339,6 +383,7 @@ $('confirm').onclose=()=>{
 document.addEventListener('visibilitychange',()=>{
   if(!document.hidden) return
   maskPasswords()
+  clearSavedPasswords()
   if($('confirm').open && !$('secrets').hidden) $('confirm').close()
 })
 setInterval(()=>{

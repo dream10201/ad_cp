@@ -4,7 +4,7 @@ use crate::vault::random;
 use crate::wifi::Binding;
 use chrono::{DateTime, Days, Local, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 
@@ -20,6 +20,7 @@ pub enum Mode {
 pub enum Protocol {
     Ldaps,
     Kerberos,
+    Sasl,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -45,13 +46,20 @@ pub struct Secrets {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+pub enum QueueEntry {
+    Saved(usize),
+    New(String),
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
     pub plan: Plan,
     #[serde(default)]
     pub revision: i64,
     pub current: Option<String>,
-    pub queue: Option<Vec<String>>,
+    pub queue: Option<Vec<QueueEntry>>,
     #[serde(default)]
     pub append: bool,
     pub webhook: Option<String>,
@@ -205,10 +213,19 @@ impl Record {
         }
         password(&record.secrets.current)?;
         if let Some(queue) = edit.queue {
+            let mut saved = Zeroizing::new(Vec::new());
             if !edit.append {
-                record.secrets.queue.zeroize();
+                std::mem::swap(&mut *saved, &mut record.secrets.queue);
             }
-            record.secrets.queue.extend(queue);
+            for entry in queue {
+                let value = match entry {
+                    QueueEntry::New(password) => password,
+                    QueueEntry::Saved(index) => {
+                        std::mem::take(saved.get_mut(index).ok_or("待用密码已变化，请刷新后重试")?)
+                    }
+                };
+                record.secrets.queue.push(value);
+            }
         }
         if record.secrets.queue.len() > 100 {
             return Err("每个账户最多保存 100 组待用密码");
@@ -340,7 +357,7 @@ impl Record {
         }
         let candidate = match self.plan.mode {
             Mode::Queue => self.secrets.queue.first().ok_or("待用队列已用完")?.clone(),
-            Mode::Random => generated(policy.length.unwrap_or_default())?,
+            Mode::Random => generated(policy.length.unwrap_or_default().max(24))?,
         };
         self.secrets.pending = candidate;
         let (_, valid) = policy.precheck(
@@ -390,15 +407,15 @@ impl Record {
     }
 }
 
-fn generated(min: i64) -> Result<String> {
-    let length = min.max(24);
+pub fn generated(min: i64) -> Result<String> {
+    let length = min.max(12);
     if length > 128 {
         return Err("域要求的密码长度超过随机生成上限");
     }
     const ALPHABET: &[u8; 64] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!#$%+_-?";
     loop {
         let mut buf = [0u8; 128];
-        random(&mut buf)?;
+        random(&mut buf[..length as usize])?;
         let s: String = buf[..length as usize]
             .iter()
             .map(|b| ALPHABET[(b & 63) as usize] as char)

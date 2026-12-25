@@ -1,6 +1,11 @@
 use crate::account::{Entry, Policy, escape};
 use crate::model::{Protocol, Record, Result};
 use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, Mod, Scope, SearchEntry, SearchOptions};
+use libgssapi::{
+    credential::{Cred, CredUsage},
+    name::Name,
+    oid::{GSS_MECH_KRB5, GSS_NT_KRB5_PRINCIPAL, OidSet},
+};
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
@@ -62,7 +67,8 @@ pub fn tls(ca: Option<&str>) -> Result<Tls> {
 }
 
 pub enum Failure {
-    Network,
+    Network(&'static str),
+    Kerberos(&'static str),
     Login,
     Read,
 }
@@ -111,25 +117,85 @@ async fn read(
     Ok((row.dn, result))
 }
 
+fn credentials(
+    principal: &str,
+    password: &str,
+) -> std::result::Result<Cred, libgssapi::error::Error> {
+    let name = Name::new(principal.as_bytes(), Some(&GSS_NT_KRB5_PRINCIPAL))?;
+    let mut mechs = OidSet::new()?;
+    mechs.add(&GSS_MECH_KRB5)?;
+    Cred::acquire_with_password(
+        Some(&name),
+        password,
+        None,
+        CredUsage::Initiate,
+        Some(&mechs),
+    )
+}
+
+async fn sasl_bind(mut ldap: Ldap, record: &Record) -> std::result::Result<Ldap, Failure> {
+    let realm = record.plan.domain.to_ascii_uppercase();
+    let principal = format!("{}@{realm}", record.plan.user);
+    let service = format!("{}@{realm}", record.plan.host);
+    let password = Zeroizing::new(record.secrets.current.clone());
+    let bind = tokio::task::spawn_blocking(move || {
+        let cred = credentials(&principal, &password).map_err(|_| {
+            Failure::Kerberos("Kerberos 获取凭据失败，请检查域账号、密码、域内 DNS 和系统时间")
+        })?;
+        drop(password);
+        let result = tokio::runtime::Handle::current()
+            .block_on(timeout(
+                WAIT,
+                ldap.sasl_gssapi_cred_bind(cred.into(), &service),
+            ))
+            .map_err(|_| Failure::Kerberos("Kerberos 绑定超时，请检查域控和 KDC 连接"))?
+            .map_err(|_| {
+                Failure::Kerberos("Kerberos 绑定失败，请检查域控主机名、服务主体和系统时间")
+            })?;
+        // ldap3 在第三次 Bind 成功后才启用 SASL 加密，不能接受提前返回的成功响应。
+        if result.rc != 0 || ldap.last_id() != 3 {
+            return Err(Failure::Kerberos("域控未完成 Kerberos 加密绑定"));
+        }
+        Ok(ldap)
+    });
+    timeout(WAIT, bind)
+        .await
+        .map_err(|_| Failure::Kerberos("Kerberos 认证超时，请检查域内 DNS 和 KDC 连接"))?
+        .map_err(|_| Failure::Kerberos("Kerberos 认证中断"))?
+}
+
 impl Session {
     pub async fn connect(record: &Record, tls: Tls) -> std::result::Result<Self, Failure> {
         let plan = &record.plan;
-        let url = format!("ldaps://{}:636", plan.host);
+        let (url, message) = match plan.protocol {
+            Protocol::Sasl => (
+                format!("ldap://{}:389", plan.host),
+                "无法连接域控 LDAP 389，请检查域控主机名、DNS 和网络",
+            ),
+            Protocol::Ldaps | Protocol::Kerberos => (
+                format!("ldaps://{}:636", plan.host),
+                "无法建立 LDAPS 连接，请检查内网、域控和 CA 证书",
+            ),
+        };
         let options = LdapConnSettings::new()
             .set_config(tls)
             .set_conn_timeout(WAIT);
         let (conn, mut ldap) = timeout(WAIT, LdapConnAsync::with_settings(options, &url))
             .await
-            .map_err(|_| Failure::Network)?
-            .map_err(|_| Failure::Network)?;
+            .map_err(|_| Failure::Network(message))?
+            .map_err(|_| Failure::Network(message))?;
         ldap3::drive!(conn);
-        let login = format!("{}@{}", plan.user, plan.domain);
-        ldap.with_timeout(WAIT)
-            .simple_bind(&login, &record.secrets.current)
-            .await
-            .map_err(|_| Failure::Login)?
-            .success()
-            .map_err(|_| Failure::Login)?;
+        if plan.protocol == Protocol::Sasl {
+            ldap = sasl_bind(ldap, record).await?;
+        } else {
+            let login = format!("{}@{}", plan.user, plan.domain);
+            ldap.with_timeout(WAIT)
+                .simple_bind(&login, &record.secrets.current)
+                .await
+                .map_err(|_| Failure::Login)?
+                .success()
+                .map_err(|_| Failure::Login)?;
+        }
         let base = plan
             .domain
             .split('.')
