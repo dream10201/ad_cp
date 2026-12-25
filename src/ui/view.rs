@@ -151,13 +151,17 @@ impl Form {
                         div()
                             .size(px(8.))
                             .rounded_full()
-                            .bg(rgb(if self.session.is_some() {
+                            .bg(rgb(if self.retry.is_some() {
+                                0xd39015
+                            } else if self.session.is_some() {
                                 0x069872
                             } else {
                                 0x93a2b9
                             })),
                     )
-                    .child(label(if self.session.is_some() {
+                    .child(label(if self.retry.is_some() {
+                        "离线，等待重连"
+                    } else if self.session.is_some() {
                         "目录已连接"
                     } else if self.busy() {
                         "处理中…"
@@ -165,7 +169,7 @@ impl Form {
                         "目录未登录"
                     })),
             )
-            .when_some(self.session.as_ref(), |d, s| {
+            .when_some(self.login.as_ref(), |d, s| {
                 d.child(
                     div()
                         .px_2()
@@ -195,17 +199,23 @@ impl Form {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.page.title()),
                     )
-                    .when(self.session.is_some(), |d| {
+                    .when(self.login.is_some(), |d| {
                         d.child(
                             h_flex()
                                 .gap_2()
-                                .child(label(format!("更新于 {}", date(self.updated))))
+                                .when(self.updated.is_some(), |d| {
+                                    d.child(label(format!("更新于 {}", date(self.updated))))
+                                })
                                 .child(
                                     Button::new("refresh")
-                                        .label("刷新账户")
+                                        .label(if self.retry.is_some() {
+                                            "立即重连"
+                                        } else {
+                                            "刷新账户"
+                                        })
                                         .icon(IconName::RefreshCw)
                                         .small()
-                                        .disabled(busy || self.editing)
+                                        .disabled(busy || (self.editing && self.retry.is_none()))
                                         .on_click(cx.listener(|f, _, w, cx| {
                                             f.query(Query::Refresh, w, cx)
                                         })),
@@ -215,7 +225,7 @@ impl Form {
                                         .small()
                                         .label("退出登录")
                                         .disabled(busy)
-                                        .on_click(cx.listener(|f, _, w, cx| f.disconnect(w, cx))),
+                                        .on_click(cx.listener(|f, _, w, cx| f.logout(w, cx))),
                                 ),
                         )
                     }),
@@ -304,7 +314,8 @@ impl Form {
     }
 
     fn login_panel(&self, cx: &Context<Self>, change: bool) -> Div {
-        let connected = self.session.is_some();
+        let connected = self.login.is_some();
+        let remembered = self.session.is_some() || self.login.as_ref().is_some_and(|l| l.saved);
         panel()
             .gap_4()
             .child(
@@ -347,7 +358,14 @@ impl Form {
                 h_flex()
                     .gap_4()
                     .child(self.field(0, "域登录名"))
-                    .child(self.field(1, "当前密码")),
+                    .child(self.field(
+                        1,
+                        if remembered {
+                            "当前密码（留空使用已记住的密码）"
+                        } else {
+                            "当前密码"
+                        },
+                    )),
             )
             .when(!connected, |d| {
                 d.child(
@@ -355,9 +373,9 @@ impl Form {
                         .justify_between()
                         .gap_2()
                         .child(label(if change {
-                            "直接改密无需先登录。登录后可查看密码策略。"
+                            "可直接改密。登录后将记住账号和密码。"
                         } else {
-                            "请使用本人域账户登录，密码不会保存。"
+                            "登录后将加密保存账号和密码，下次自动登录。"
                         }))
                         .child(
                             Button::new("login")
@@ -450,7 +468,10 @@ impl Form {
                                     } else {
                                         "开启到期提醒"
                                     })
-                                    .disabled(!tracked && !matches!(me.expiry(), Expiry::At(_)))
+                                    .disabled(
+                                        self.busy()
+                                            || (!tracked && !matches!(me.expiry(), Expiry::At(_))),
+                                    )
                                     .on_click(cx.listener(move |f, _, _, cx| {
                                         let Some(s) = &f.session else {
                                             return;
@@ -488,7 +509,7 @@ impl Form {
                                 Button::new("edit")
                                     .label("编辑资料")
                                     .small()
-                                    .disabled(!editable)
+                                    .disabled(self.busy() || !editable)
                                     .on_click(cx.listener(|f, _, w, cx| f.edit(w, cx))),
                             )
                         },
@@ -521,6 +542,7 @@ impl Form {
                                     Button::new("save-contact")
                                         .primary()
                                         .label("保存到域")
+                                        .disabled(self.busy() || self.retry.is_some())
                                         .on_click(cx.listener(|f, _, w, cx| {
                                             f.query(
                                                 Query::Update {
@@ -703,7 +725,7 @@ impl Form {
             .child(pair(if self.located{"可写域控制器"}else{"配置中的域控"},dc.map(|v|v.host.clone()).unwrap_or_default()))
             .child(pair("域控 IP 地址",dc.map(|v|v.address.to_string()).unwrap_or_default())))
             .child(panel().child(headline("已保存的域"))
-                .child(label("列表保存在程序旁的 domains.json。启动时优先读取 domain.json，缺失时加载列表首项。"))
+                .child(label("已记住账户时启动后自动登录所属域。否则优先读取 domain.json，缺失时加载域列表首项。"))
                 .when(self.domains.is_empty(),|d|d.child(label("还没有保存的域")))
                 .children(self.domains.iter().enumerate().map(|(index,item)|{
                     let domain=item.clone();
@@ -736,7 +758,7 @@ impl Form {
                         }
                     })))))
             .child(panel().child(headline("定时刷新"))
-                .child(label("使用已登录的目录会话刷新个人资料与密码策略。程序重启或会话失效后需重新登录。"))
+                .child(label("定时更新个人资料与密码策略。关闭定时刷新后，网络中断时客户端仍会自动重连。"))
                 .child(h_flex().gap_2().children([0,5,15,30,60,180].into_iter().map(|minutes|{
                     Button::new(("interval",minutes as usize)).label(if minutes==0{"关闭".into()}else{format!("{minutes} 分钟")})
                         .when(self.settings.refresh_minutes==minutes,|b|b.primary()).disabled(busy)
@@ -765,9 +787,16 @@ fn join(row: &Entry, keys: &[&str]) -> String {
 impl Render for Form {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (icon, color, text) = match &self.status {
-            Status::Ready if self.page == Page::Options => {
-                (IconName::Info, MUTED, "设置只保存在当前 Windows 用户下。")
-            }
+            Status::Ready if self.retry.is_some() => (
+                IconName::Info,
+                MUTED,
+                "目录暂时离线，网络恢复后将自动重连。",
+            ),
+            Status::Ready if self.page == Page::Options => (
+                IconName::Info,
+                MUTED,
+                "设置优先保存在程序目录。退出登录会清除已记住的凭据。",
+            ),
             Status::Ready if self.session.is_some() => {
                 (IconName::CircleCheck, 0x087958, "已登录域目录")
             }
@@ -781,6 +810,9 @@ impl Render for Form {
             (Page::Domains, _) => self.domains_page(cx),
             (Page::Options, _) => self.options_page(cx),
             (_, None) if self.busy() => panel().child(label(text.to_owned())),
+            (_, None) if self.retry.is_some() => {
+                panel().child(label("正在等待域控恢复连接，可点击“立即重连”重试。"))
+            }
             (_, None) => self.login_panel(cx, false),
             (Page::Me, Some(s)) => self.account_page(s, cx),
             (Page::Rules, Some(s)) => self.rules_page(s),

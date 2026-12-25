@@ -3,8 +3,10 @@ use crate::domain::{CONFIG_FILE, Domain, Passwords, Result};
 use crate::native::{self, Method};
 use crate::{
     account::{Entry, Expiry, Policy, date},
+    credentials::Login,
     desktop::{self, Command},
     directory::{OFFICE, PHONE, Query, Reply, Session},
+    ldap,
     settings::{self, Settings},
 };
 use chrono::Utc;
@@ -112,13 +114,14 @@ enum Outcome {
         Result<Option<Domain>>,
         Result<Vec<Domain>>,
         Result<Settings>,
+        Result<Option<Login>>,
     ),
     Loaded(Domain),
     Checked(Domain, Result<()>),
     Saved,
-    Changed(String, String),
-    Directory(Box<Session>, Result<Reply>),
-    Disconnected(String),
+    Changed(String, String, Option<Login>),
+    Connected(ldap::Result<Box<Session>>),
+    Directory(Box<Session>, Query, ldap::Result<Reply>),
     List(Vec<Domain>),
     Opened,
     Unchanged,
@@ -143,6 +146,8 @@ struct Form {
     status: Status,
     located: bool,
     page: Page,
+    login: Option<Login>,
+    retry: Option<Query>,
     session: Option<Box<Session>>,
     groups: Option<Vec<Entry>>,
     contacts: Option<Vec<Entry>>,
@@ -177,7 +182,7 @@ impl Form {
             }
             match event {
                 InputEvent::Change => {
-                    if this.profile.is_some() || this.session.is_some() {
+                    if this.profile.is_some() || this.login.is_some() {
                         this.fields[0].update(cx, |field, cx| field.set_value("", window, cx));
                     }
                     this.profile = None;
@@ -205,7 +210,7 @@ impl Form {
                         this.fields[i + 1].update(cx, |f, cx| f.focus(window, cx))
                     }
                     InputEvent::Change => {
-                        if i == 0 && this.session.is_some() {
+                        if i == 0 && this.login.is_some() {
                             this.disconnect(window, cx);
                         }
                         if i == 0 || i == 2 {
@@ -225,6 +230,9 @@ impl Form {
             }
             if matches!(event, InputEvent::Change) {
                 this.contacts = None;
+                if matches!(this.retry, Some(Query::Contacts(_))) {
+                    this.retry = Some(Query::Refresh);
+                }
                 cx.notify();
             }
         })
@@ -269,6 +277,8 @@ impl Form {
             status: Status::Ready,
             located: false,
             page: Page::Change,
+            login: None,
+            retry: None,
             session: None,
             groups: None,
             contacts: None,
@@ -287,6 +297,7 @@ impl Form {
                 Domain::load_saved(&exe),
                 settings::load_domains(),
                 Settings::load(),
+                Login::load(),
             ))
         });
         form
@@ -313,6 +324,8 @@ impl Form {
     }
 
     fn disconnect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.login = None;
+        self.retry = None;
         self.session = None;
         self.contacts = None;
         self.groups = None;
@@ -325,6 +338,14 @@ impl Form {
         self.clear_passwords(w, cx);
         self.status = Status::Ready;
         cx.notify();
+    }
+
+    fn logout(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.disconnect(w, cx);
+        self.fields[0].update(cx, |field, cx| field.set_value("", w, cx));
+        if let Err(e) = Login::forget() {
+            self.fail(format!("已退出，但未能清除登录凭据，{e}"), cx);
+        }
     }
 
     fn jump(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
@@ -378,7 +399,7 @@ impl Form {
         cx: &mut Context<Self>,
     ) -> Result<&'static str> {
         Ok(match out {
-            Outcome::Startup(saved, list, settings) => {
+            Outcome::Startup(saved, list, settings, login) => {
                 let mut errors = Vec::new();
                 match settings {
                     Ok(v) => self.settings = v,
@@ -395,7 +416,26 @@ impl Form {
                     }
                     Ok(d) => d.or_else(|| self.domains.first().cloned()),
                 };
-                if let Some(domain) = initial {
+                let login = login.unwrap_or_else(|e| {
+                    errors.push(format!("无法恢复登录，{e}"));
+                    None
+                });
+                if let Some(login) = login {
+                    let domain = initial
+                        .filter(|d| d.dns == login.domain.dns)
+                        .or_else(|| {
+                            self.domains
+                                .iter()
+                                .find(|d| d.dns == login.domain.dns)
+                                .cloned()
+                        })
+                        .unwrap_or_else(|| login.domain.clone());
+                    self.set_domain(domain, w, cx);
+                    self.fields[0]
+                        .update(cx, |field, cx| field.set_value(login.user.clone(), w, cx));
+                    self.login = Some(login);
+                    cx.defer_in(w, Self::connect);
+                } else if let Some(domain) = initial {
                     self.set_domain(domain, w, cx);
                 }
                 if !self.tray {
@@ -427,57 +467,122 @@ impl Form {
                 result?;
                 "已找到可写域控制器"
             }
-            Outcome::Changed(dns, user) => {
+            Outcome::Changed(dns, user, login) => {
                 self.disconnect(w, cx);
-                if self.settings.after_change(&dns, &user) {
-                    if self.settings.save().is_err() {
-                        return Ok("改密成功，但未能清除原到期提醒，请检查本机设置");
+                let changed = self.settings.after_change(&dns, &user);
+                if let Some(mut login) = login {
+                    if let Err(e) = login.save() {
+                        let _ = Login::forget();
+                        self.login = Some(login);
+                        self.retry = Some(Query::Refresh);
+                        return Err(format!("改密成功，但保存新凭据失败，{e}"));
                     }
-                    "改密成功。请用新密码登录目录以更新提醒日期"
-                } else {
-                    "域密码已修改，请使用新密码登录"
+                    self.login = Some(login);
+                    cx.defer_in(w, Self::connect);
                 }
+                if changed && self.settings.save().is_err() {
+                    return Ok("改密成功，但未能清除原到期提醒，请检查本机设置");
+                }
+                "域密码已修改"
             }
-            Outcome::Disconnected(error) => {
-                self.disconnect(w, cx);
-                return Err(format!("刷新失败，目录会话已结束。{error}"));
-            }
-            Outcome::Directory(session, response) => {
+            Outcome::Connected(result) => {
+                let session = match result {
+                    Ok(session) => session,
+                    Err(error) => {
+                        let query = self.retry.take().unwrap_or(Query::Refresh);
+                        return Err(self.directory_error(error, query, true, w, cx));
+                    }
+                };
                 self.session = Some(session);
-                match response? {
-                    Reply::Profile => {
-                        self.precheck(cx);
-                        self.updated = Some(Utc::now().timestamp());
-                        self.schedule();
-                        let session = self.session.as_ref().unwrap();
-                        if self.tracked(&session.dns, &session.user)
-                            && self
-                                .settings
-                                .track(&session.dns, &session.user, session.me.expiry())
-                        {
-                            self.settings.save()?;
-                        }
+                if let Some(query) = self.retry.take()
+                    && !matches!(query, Query::Refresh)
+                {
+                    cx.defer_in(w, move |f, w, cx| f.query(query, w, cx));
+                }
+                let saved = self.login.as_mut().unwrap().save();
+                self.profile_updated(cx)?;
+                saved.map_err(|e| format!("目录已登录，但未能保存登录凭据，{e}"))?;
+                "已登录并更新账户资料和密码策略"
+            }
+            Outcome::Directory(session, query, response) => {
+                self.session = Some(session);
+                match response {
+                    Err(error) => return Err(self.directory_error(error, query, false, w, cx)),
+                    Ok(Reply::Profile) => {
+                        self.profile_updated(cx)?;
                         "已更新账户资料和密码策略"
                     }
-                    Reply::Groups(rows) => {
+                    Ok(Reply::Groups(rows)) => {
                         self.groups = Some(rows);
                         "已读取直接加入的组"
                     }
-                    Reply::Shares(rows) => {
+                    Ok(Reply::Shares(rows)) => {
                         self.shares = Some(rows);
                         "已读取域内发布的共享目录"
                     }
-                    Reply::Contacts(rows) => {
+                    Ok(Reply::Contacts(rows)) => {
                         self.contacts = Some(rows);
                         "查询完成"
                     }
-                    Reply::Updated => {
+                    Ok(Reply::Updated) => {
                         self.editing = false;
                         "已将资料更新到域目录"
                     }
                 }
             }
         })
+    }
+
+    fn profile_updated(&mut self, cx: &App) -> Result<()> {
+        self.precheck(cx);
+        self.updated = Some(Utc::now().timestamp());
+        self.schedule();
+        let session = self.session.as_ref().unwrap();
+        if self.tracked(&session.dns, &session.user)
+            && self
+                .settings
+                .track(&session.dns, &session.user, session.me.expiry())
+        {
+            self.settings.save()?;
+        }
+        Ok(())
+    }
+
+    fn directory_error(
+        &mut self,
+        error: ldap::Error,
+        query: Query,
+        connecting: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        match error {
+            ldap::Error::Offline(message) => {
+                let writing = matches!(query, Query::Update { .. });
+                self.retry = Some(query.after_disconnect());
+                if writing {
+                    format!("{message}。将自动重连，资料保存结果请在恢复后核实")
+                } else {
+                    format!("{message}。等待网络恢复，将自动重试")
+                }
+            }
+            ldap::Error::Rejected(message) => {
+                let saved = self.login.as_ref().is_some_and(|login| login.saved);
+                self.disconnect(w, cx);
+                if saved && let Err(e) = Login::forget() {
+                    return format!("{message}。未能清除失效凭据，{e}");
+                }
+                message
+            }
+            ldap::Error::Other(message) => {
+                if connecting {
+                    self.disconnect(w, cx);
+                } else if matches!(query, Query::Refresh) {
+                    self.schedule();
+                }
+                message
+            }
+        }
     }
 
     fn set_domain(&mut self, domain: Domain, window: &mut Window, cx: &mut Context<Self>) {
@@ -498,7 +603,9 @@ impl Form {
     }
 
     fn discover(mut domain: Domain) -> Result<Outcome> {
-        let result = native::locate(&domain).map(|dc| domain.controller = Some(dc));
+        let result = native::locate(&domain)
+            .map(|dc| domain.controller = Some(dc))
+            .map_err(ldap::Error::message);
         Ok(Outcome::Checked(domain, result))
     }
 
@@ -557,10 +664,23 @@ impl Form {
             let domain = self.domain(cx)?;
             let account = domain.account(&self.fields[0].read(cx).value())?;
             let secret = |i: usize| Zeroizing::new(self.fields[i].read(cx).text().to_string());
-            let passwords = Passwords::new(&secret(1), &secret(2), &secret(3))?;
-            Ok((domain, account, passwords))
+            let login = self.login.as_ref().filter(|login| {
+                (login.saved || self.session.is_some()) && login.matches(&domain.dns, &account)
+            });
+            let mut old = secret(1);
+            if old.is_empty()
+                && let Some(login) = login
+            {
+                old = login.password()?;
+            }
+            let new = secret(2);
+            let passwords = Passwords::new(&old, &new, &secret(3))?;
+            let updated = login
+                .map(|_| Login::new(domain.clone(), account.clone(), &new))
+                .transpose()?;
+            Ok((domain, account, passwords, updated))
         })();
-        let (domain, account, passwords) = match request {
+        let (domain, account, passwords, updated) = match request {
             Ok(args) => args,
             Err(e) => return self.fail(e, cx),
         };
@@ -568,7 +688,7 @@ impl Form {
         let method = self.method;
         self.start("正在修改域密码…", window, cx, async move {
             native::change(domain.clone(), account.clone(), passwords, method)?;
-            Ok(Outcome::Changed(domain.dns, account))
+            Ok(Outcome::Changed(domain.dns, account, updated))
         });
     }
 
@@ -576,23 +696,26 @@ impl Form {
         if self.busy() || self.session.is_some() {
             return;
         }
-        let (domain, user) = match self.domain(cx).and_then(|d| {
-            d.account(&self.fields[0].read(cx).value())
-                .map(|user| (d, user))
-        }) {
-            Ok(pair) => pair,
+        let login = self.domain(cx).and_then(|domain| {
+            let user = domain.account(&self.fields[0].read(cx).value())?;
+            let secret = Zeroizing::new(self.fields[1].read(cx).text().to_string());
+            Login::new(domain, user, &secret)
+        });
+        match login {
+            Ok(login) => self.login = Some(login),
             Err(e) => return self.fail(e, cx),
-        };
-        let secret = Zeroizing::new(self.fields[1].read(cx).text().to_string());
-        if secret.is_empty() {
-            return self.fail("请输入当前密码".into(), cx);
         }
         self.clear_passwords(w, cx);
-        self.start("正在建立加密目录会话…", w, cx, async move {
-            Ok(Outcome::Directory(
-                Box::new(Session::login(domain, user, secret)?),
-                Ok(Reply::Profile),
-            ))
+        self.retry = None;
+        self.connect(w, cx);
+    }
+
+    fn connect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(login) = self.login.clone() else {
+            return;
+        };
+        self.start("正在连接域目录…", w, cx, async move {
+            Ok(Outcome::Connected(Session::login(&login).map(Box::new)))
         });
     }
 
@@ -600,15 +723,21 @@ impl Form {
         if self.busy() {
             return;
         }
+        if self.retry.is_some() {
+            if matches!(q, Query::Update { .. }) {
+                return self.fail("目录暂时离线，请在恢复连接后核对并保存资料".into(), cx);
+            }
+            if !matches!(q, Query::Refresh) {
+                self.retry = Some(q);
+            }
+            return self.connect(w, cx);
+        }
         let Some(mut session) = self.session.take() else {
             return;
         };
         self.start("正在访问域目录…", w, cx, async move {
-            let refresh = matches!(q, Query::Refresh);
-            match session.query(q) {
-                Err(error) if refresh => Ok(Outcome::Disconnected(error)),
-                result => Ok(Outcome::Directory(session, result)),
-            }
+            let result = session.query(&q);
+            Ok(Outcome::Directory(session, q, result))
         });
     }
 
@@ -703,7 +832,9 @@ impl Form {
             return;
         }
         self.notices(cx);
-        if self.session.is_some()
+        if self.retry.is_some() {
+            self.connect(w, cx);
+        } else if self.session.is_some()
             && !self.editing
             && self.settings.refresh_minutes != 0
             && Instant::now() >= self.next_refresh

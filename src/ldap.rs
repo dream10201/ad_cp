@@ -1,5 +1,5 @@
 use crate::account::Entry;
-use crate::domain::{Domain, Result};
+use crate::credentials::Login;
 use crate::native::{locate, string, wide};
 use std::ptr::{from_ref, null, null_mut};
 use windows_sys::Win32::Networking::Ldap::*;
@@ -31,19 +31,54 @@ impl Drop for Messages {
     }
 }
 
+#[derive(Debug)]
+pub enum Error {
+    Offline(String),
+    Rejected(String),
+    Other(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl From<String> for Error {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for Error {
+    fn from(message: &str) -> Self {
+        Self::Other(message.into())
+    }
+}
+
+impl Error {
+    pub fn message(self) -> String {
+        match self {
+            Self::Offline(text) | Self::Rejected(text) | Self::Other(text) => text,
+        }
+    }
+}
+
 fn check(code: u32) -> Result<()> {
     let text = match code as i32 {
         LDAP_SUCCESS => return Ok(()),
-        LDAP_INVALID_CREDENTIALS => "目录认证失败，请检查账户、密码或账户状态。未自动重试",
+        LDAP_INVALID_CREDENTIALS => {
+            return Err(Error::Rejected(format!(
+                "目录认证失败，请检查账户、密码或账户状态。已停止自动登录（LDAP {code}）"
+            )));
+        }
         LDAP_INSUFFICIENT_RIGHTS => "当前账户没有执行此操作的目录权限",
-        LDAP_SERVER_DOWN | LDAP_CONNECT_ERROR | LDAP_TIMEOUT => {
-            "域控连接中断或超时，请检查网络后重新登录"
+        LDAP_SERVER_DOWN | LDAP_CONNECT_ERROR | LDAP_TIMEOUT | LDAP_UNAVAILABLE | LDAP_BUSY => {
+            return Err(Error::Offline(format!(
+                "域控暂时不可用或连接超时（LDAP {code}）"
+            )));
         }
         LDAP_NO_SUCH_OBJECT => "找不到目录对象，请刷新账户",
         LDAP_CONSTRAINT_VIOLATION | LDAP_INVALID_SYNTAX => "数据不符合域目录规则",
         _ => "域目录操作失败",
     };
-    Err(format!("{text}（LDAP {code}）"))
+    Err(Error::Other(format!("{text}（LDAP {code}）")))
 }
 
 fn timeout() -> LDAP_TIMEVAL {
@@ -54,8 +89,8 @@ fn timeout() -> LDAP_TIMEVAL {
 }
 
 impl Connection {
-    pub fn bind(domain: &Domain, account: &str, password: Zeroizing<String>) -> Result<Self> {
-        let dc = locate(domain)?;
+    pub fn bind(login: &Login) -> Result<Self> {
+        let dc = locate(&login.domain)?;
         let host = wide(&dc.host);
         let ld = unsafe { ldap_initW(host.as_ptr(), LDAP_PORT) };
         if ld.is_null() {
@@ -73,8 +108,9 @@ impl Connection {
             check(unsafe { ldap_set_optionW(ld, option as i32, from_ref(&value).cast()) })?;
         }
         check(unsafe { ldap_connect(ld, &mut timeout()) })?;
-        let mut user = wide(account);
-        let mut dns = wide(&domain.dns);
+        let mut user = wide(&login.user);
+        let mut dns = wide(&login.domain.dns);
+        let password = login.password()?;
         let mut secret = Zeroizing::new(Vec::with_capacity(password.len() + 1));
         secret.extend(password.encode_utf16().chain([0]));
         drop(password);
@@ -198,5 +234,35 @@ impl Connection {
             .chain([null_mut()])
             .collect();
         check(unsafe { ldap_modify_sW(self.0, wide(dn).as_ptr(), ptrs.as_mut_ptr()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_transient_failures_trigger_reconnection() {
+        for code in [
+            LDAP_SERVER_DOWN,
+            LDAP_CONNECT_ERROR,
+            LDAP_TIMEOUT,
+            LDAP_UNAVAILABLE,
+            LDAP_BUSY,
+        ] {
+            assert!(matches!(check(code as u32), Err(Error::Offline(_))));
+        }
+        assert!(matches!(
+            check(LDAP_INVALID_CREDENTIALS as u32),
+            Err(Error::Rejected(_))
+        ));
+        for code in [
+            LDAP_INSUFFICIENT_RIGHTS,
+            LDAP_INVALID_SYNTAX,
+            LDAP_STRONG_AUTH_REQUIRED,
+            LDAP_OTHER,
+        ] {
+            assert!(matches!(check(code as u32), Err(Error::Other(_))));
+        }
     }
 }

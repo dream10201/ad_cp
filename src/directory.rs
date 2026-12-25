@@ -1,7 +1,6 @@
 use crate::account::{Entry, Policy, contact_filter, escape, share_allowed};
-use crate::domain::{Domain, Result};
-use crate::ldap::Connection;
-use zeroize::Zeroizing;
+use crate::credentials::Login;
+use crate::ldap::{Connection, Error, Result};
 
 pub const PHONE: &str = "telephoneNumber";
 pub const OFFICE: &str = "physicalDeliveryOfficeName";
@@ -51,6 +50,15 @@ pub enum Query {
     Update { phone: String, office: String },
 }
 
+impl Query {
+    pub fn after_disconnect(self) -> Self {
+        match self {
+            Self::Update { .. } => Self::Refresh,
+            read => read,
+        }
+    }
+}
+
 pub enum Reply {
     Profile,
     Groups(Vec<Entry>),
@@ -69,13 +77,19 @@ pub struct Session {
     pub policy: Policy,
 }
 
+fn optional(rows: Result<Vec<Entry>>) -> Result<Option<Entry>> {
+    match rows {
+        Ok(rows) => Ok(rows.into_iter().next()),
+        Err(Error::Other(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 impl Session {
-    pub fn login(domain: Domain, user: String, password: Zeroizing<String>) -> Result<Self> {
-        if password.is_empty() || password.contains('\0') || password.encode_utf16().count() > 256 {
-            return Err("请输入有效的当前密码".into());
-        }
-        let ldap = Connection::bind(&domain, &user, password)?;
-        let base = domain
+    pub fn login(login: &Login) -> Result<Self> {
+        let ldap = Connection::bind(login)?;
+        let base = login
+            .domain
             .dns
             .split('.')
             .map(|part| format!("DC={part}"))
@@ -84,8 +98,8 @@ impl Session {
         let mut session = Self {
             ldap,
             base,
-            dns: domain.dns,
-            user,
+            dns: login.domain.dns.clone(),
+            user: login.user.clone(),
             me: Entry::default(),
             manager: String::new(),
             policy: Policy::default(),
@@ -109,13 +123,10 @@ impl Session {
             return Err("目录账户与登录名不一致，请重新登录".into());
         }
         let manager = me.get("manager");
-        self.manager = if manager.is_empty() {
+        let manager = if manager.is_empty() {
             String::new()
         } else {
-            self.ldap
-                .search(manager, None, &["displayName", "name"], 1)
-                .ok()
-                .and_then(|items| items.into_iter().next())
+            optional(self.ldap.search(manager, None, &["displayName", "name"], 1))?
                 .map(|r| r.name().to_owned())
                 .unwrap_or_default()
         };
@@ -125,22 +136,19 @@ impl Session {
         } else {
             (pso, PERSONAL_RULES)
         };
-        self.policy = self
-            .ldap
-            .search(base, None, attrs, 1)
-            .ok()
-            .and_then(|rows| rows.into_iter().next())
+        self.policy = optional(self.ldap.search(base, None, attrs, 1))?
             .filter(|row| !row.0.is_empty())
             .map(|r| Policy::read(&r, !pso.is_empty()))
             .unwrap_or_else(|| Policy {
                 source: "无权读取或策略不可用",
                 ..Policy::default()
             });
+        self.manager = manager;
         self.me = me;
         Ok(())
     }
 
-    pub fn query(&mut self, request: Query) -> Result<Reply> {
+    pub fn query(&mut self, request: &Query) -> Result<Reply> {
         match request {
             Query::Refresh => {
                 self.refresh()?;
@@ -161,7 +169,7 @@ impl Session {
                 Ok(Reply::Groups(groups))
             }
             Query::Contacts(name) => {
-                let filter = contact_filter(&name)?;
+                let filter = contact_filter(name)?;
                 self.ldap
                     .search(
                         &self.base,
@@ -200,7 +208,7 @@ impl Session {
                         return Err("该字段无修改权限".into());
                     }
                     if value.chars().any(char::is_control) || value.encode_utf16().count() > limit {
-                        return Err(format!("字段含有控制字符或超过 {limit} 个字符"));
+                        return Err(format!("字段含有控制字符或超过 {limit} 个字符").into());
                     }
                     changes.push((key, value));
                 }
@@ -215,5 +223,40 @@ impl Session {
                 Ok(Reply::Updated)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_retries_reads_without_replaying_writes() {
+        let search = Query::Contacts("张".into());
+        assert!(
+            matches!(search.after_disconnect().after_disconnect(), Query::Contacts(name) if name == "张")
+        );
+        let write = Query::Update {
+            phone: "123".into(),
+            office: "A".into(),
+        };
+        assert!(matches!(write.after_disconnect(), Query::Refresh));
+    }
+
+    #[test]
+    fn optional_lookups_do_not_hide_a_broken_session() {
+        assert!(
+            optional(Err(Error::Other("denied".into())))
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            optional(Err(Error::Offline("timeout".into()))),
+            Err(Error::Offline(_))
+        ));
+        assert!(matches!(
+            optional(Err(Error::Rejected("invalid".into()))),
+            Err(Error::Rejected(_))
+        ));
     }
 }

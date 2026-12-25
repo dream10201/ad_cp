@@ -2,7 +2,7 @@ use crate::account::{Expiry, days_left};
 use crate::domain::{Domain, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -53,10 +53,10 @@ impl Reminder {
     }
 }
 
-fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
+fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
     let file = match File::open(path) {
         Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
     let mut data = Vec::new();
@@ -66,28 +66,101 @@ fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
     if data.len() > 256 * 1024 {
         return Err("配置文件过大".into());
     }
-    serde_json::from_slice(&data).map_err(|_| "配置文件格式无效".into())
+    Ok(Some(data))
 }
 
-fn write<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
-    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     if bytes.len() > 256 * 1024 {
         return Err("配置文件过大".into());
     }
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&temp, bytes)
-        .and_then(|_| fs::rename(&temp, path))
-        .map_err(|e| format!("保存失败，{e}"))
+    let mut file = File::create_new(&temp).map_err(|e| format!("保存失败，{e}"))?;
+    let result = file.write_all(bytes);
+    drop(file);
+    result.and_then(|_| fs::rename(&temp, path)).map_err(|e| {
+        let _ = fs::remove_file(temp);
+        format!("保存失败，{e}")
+    })
 }
 
-fn local_file() -> Result<PathBuf> {
-    let root = std::env::var_os("LOCALAPPDATA").ok_or("找不到本机用户目录")?;
-    Ok(PathBuf::from(root).join("ad_cp").join("settings.json"))
+pub(crate) struct ClientFile {
+    portable: PathBuf,
+    local: Option<PathBuf>,
+}
+
+fn remove(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("无法删除 {}，{e}", path.display())),
+    }
+}
+
+impl ClientFile {
+    pub fn new(name: &str) -> Result<Self> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let portable = exe.with_file_name(name);
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(|root| {
+                PathBuf::from(root)
+                    .join("ad_cp")
+                    .join(name.trim_start_matches("ad_cp."))
+            })
+            .filter(|path| *path != portable);
+        Ok(Self { portable, local })
+    }
+
+    pub fn read(&self) -> Result<Option<Vec<u8>>> {
+        let modified = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
+        if let Some(local) = &self.local
+            && let Some(time) = modified(local)
+            && Some(time) >= modified(&self.portable)
+        {
+            return read_bytes(local);
+        }
+        read_bytes(&self.portable)
+    }
+
+    fn save_local(local: &Path, bytes: &[u8]) -> Result<()> {
+        fs::create_dir_all(local.parent().unwrap()).map_err(|e| e.to_string())?;
+        write_bytes(local, bytes)
+    }
+
+    pub fn save(&self, bytes: &[u8]) -> Result<()> {
+        match (write_bytes(&self.portable, bytes), &self.local) {
+            (Ok(()), Some(local)) => remove(local),
+            (Err(_), Some(local)) => Self::save_local(local, bytes),
+            (result, None) => result,
+        }
+    }
+
+    pub fn clear(&self) -> Result<()> {
+        let result = remove(&self.portable);
+        if let Some(local) = &self.local {
+            if result.is_err() {
+                Self::save_local(local, &[])?;
+            } else {
+                remove(local)?;
+            }
+        }
+        result
+    }
+
+    fn load_json<T: DeserializeOwned + Default>(&self) -> Result<T> {
+        match self.read()? {
+            Some(data) => serde_json::from_slice(&data).map_err(|_| "配置文件格式无效".into()),
+            None => Ok(T::default()),
+        }
+    }
+
+    fn save_json<T: Serialize + ?Sized>(&self, value: &T) -> Result<()> {
+        self.save(&serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?)
+    }
 }
 
 impl Settings {
     pub fn load() -> Result<Self> {
-        let value: Self = read(&local_file()?)?;
+        let value: Self = ClientFile::new("ad_cp.settings.json")?.load_json()?;
         if value.refresh_minutes > 1440 {
             return Err("刷新间隔超出范围".into());
         }
@@ -98,9 +171,7 @@ impl Settings {
     }
 
     pub fn save(&self) -> Result<()> {
-        let path = local_file()?;
-        fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        write(&path, self)
+        ClientFile::new("ad_cp.settings.json")?.save_json(self)
     }
 
     pub fn track(&mut self, dns: &str, user: &str, expiry: Expiry) -> bool {
@@ -145,19 +216,13 @@ impl Settings {
     }
 }
 
-fn domain_file() -> Result<PathBuf> {
-    std::env::current_exe()
-        .map(|p| p.with_file_name("domains.json"))
-        .map_err(|e| e.to_string())
-}
-
 pub fn load_domains() -> Result<Vec<Domain>> {
-    let list: Vec<Domain> = read(&domain_file()?)?;
+    let list: Vec<Domain> = ClientFile::new("domains.json")?.load_json()?;
     list.into_iter().map(Domain::validate).collect()
 }
 
 pub fn save_domains(domains: &[Domain]) -> Result<()> {
-    write(&domain_file()?, domains)
+    ClientFile::new("domains.json")?.save_json(domains)
 }
 
 #[cfg(test)]
@@ -210,18 +275,64 @@ mod tests {
     }
 
     #[test]
+    fn fallback_and_portable_files_follow_directory_availability() {
+        let root = std::env::temp_dir().join(format!("adcp-files-{}", std::process::id()));
+        let portable = root.join("bin").join("ad_cp.login.dat");
+        let local = root.join("local").join("login.dat");
+        let file = ClientFile {
+            portable: portable.clone(),
+            local: Some(local.clone()),
+        };
+        assert!(file.read().unwrap().is_none());
+        file.save(b"local").unwrap();
+        assert_eq!(file.read().unwrap().unwrap(), b"local");
+        assert!(!portable.exists());
+        fs::create_dir(portable.parent().unwrap()).unwrap();
+        file.save(b"portable").unwrap();
+        assert!(!local.exists());
+        assert_eq!(file.read().unwrap().unwrap(), b"portable");
+        let temp = portable.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&temp, []).unwrap();
+        file.save(b"new").unwrap();
+        assert_eq!(fs::read(&portable).unwrap(), b"portable");
+        assert_eq!(file.read().unwrap().unwrap(), b"new");
+        file.clear().unwrap();
+        assert!(file.read().unwrap().is_none());
+        assert!(!portable.exists() && !local.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn read_only_portable_login_is_suppressed_after_logout() {
+        let root = std::env::temp_dir().join(format!("adcp-readonly-{}", std::process::id()));
+        let portable = root.join("ad_cp.login.dat");
+        fs::create_dir_all(&portable).unwrap();
+        let file = ClientFile {
+            portable,
+            local: Some(root.join("local").join("login.dat")),
+        };
+        assert!(file.clear().is_err());
+        assert!(file.read().unwrap().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn portable_domains_are_separate_from_local_preferences() {
         let dir = std::env::temp_dir().join(format!("adcp-list-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("domains.json");
+        let file = ClientFile {
+            portable: path.clone(),
+            local: None,
+        };
         let mut items = vec![Domain::manual("corp.example").unwrap()];
-        write(&path, &items).unwrap();
+        file.save_json(&items).unwrap();
         items.push(Domain::manual("second.example").unwrap());
-        write(&path, &items).unwrap();
-        let saved: Vec<Domain> = read(&path).unwrap();
+        file.save_json(&items).unwrap();
+        let saved: Vec<Domain> = file.load_json().unwrap();
         assert_eq!(saved[1].dns, "second.example");
         assert!(!fs::read_to_string(&path).unwrap().contains("reminders"));
-        fs::remove_file(path).unwrap();
+        file.clear().unwrap();
         fs::remove_dir(dir).unwrap();
     }
 }

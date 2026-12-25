@@ -1,4 +1,5 @@
 use crate::domain::{Controller, Domain, Passwords, Result};
+use crate::ldap;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::*,
@@ -59,7 +60,8 @@ pub fn local() -> Result<Domain> {
     .validate()
 }
 
-pub fn locate(domain: &Domain) -> Result<Controller> {
+#[allow(non_upper_case_globals)]
+pub fn locate(domain: &Domain) -> ldap::Result<Controller> {
     let mut buf = null_mut();
     let flags = DS_DIRECTORY_SERVICE_REQUIRED
         | DS_WRITABLE_REQUIRED
@@ -77,9 +79,20 @@ pub fn locate(domain: &Domain) -> Result<Controller> {
         )
     };
     if code != 0 || buf.is_null() {
-        return Err(format!(
-            "未找到可写域控，请检查内网、VPN 和域 DNS（{code}）"
-        ));
+        let message = format!("未找到可写域控，请检查内网、VPN 和域 DNS（{code}）");
+        return Err(match code {
+            ERROR_NO_SUCH_DOMAIN
+            | ERROR_NO_LOGON_SERVERS
+            | ERROR_BAD_NETPATH
+            | ERROR_NO_NETWORK
+            | ERROR_NETWORK_UNREACHABLE
+            | ERROR_HOST_UNREACHABLE
+            | ERROR_SEM_TIMEOUT
+            | ERROR_TIMEOUT
+            | NERR_DCNotFound
+            | 1722 => ldap::Error::Offline(message),
+            _ => ldap::Error::Other(message),
+        });
     }
     let (dns, host, address) = unsafe {
         let info = &*buf;

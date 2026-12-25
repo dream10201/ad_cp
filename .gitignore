@@ -2,6 +2,8 @@
 /domain.json
 /ad_cp.exe
 /domains.json
+/ad_cp.login.dat
+/ad_cp.settings.json
 
 /server/target
 /server/data

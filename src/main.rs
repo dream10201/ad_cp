@@ -3,6 +3,8 @@
 #[cfg(any(windows, test))]
 pub mod account;
 #[cfg(windows)]
+mod credentials;
+#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod directory;
