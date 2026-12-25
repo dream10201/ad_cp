@@ -64,6 +64,15 @@ jobs:
         run: |
           version=$(cargo metadata --manifest-path server/Cargo.toml --locked --no-deps --format-version 1 | jq -r '.packages[0].version')
           test "v$version" = "$GITHUB_REF_NAME"
+      - name: Check Wi-Fi helper
+        run: |
+          if ! /usr/bin/python3 -c 'import dbus' 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends python3-dbus
+          fi
+          /usr/bin/python3 -B wifi/test_wifi.py
+          bash -n wifi/install.sh
+          systemd-analyze verify --man=no --generators=no wifi/adcp-wifi.socket wifi/adcp-wifi@.service
       - name: Build and test container
         run: |
           docker buildx build --load --provenance=false --file server/Dockerfile --tag "$IMAGE:$GITHUB_REF_NAME" .
@@ -138,6 +147,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp compose.yaml ad-cp-server.container dist/
+          tar -czf dist/ad_cp-wifi.tar.gz wifi/{install.sh,adcp-wifi.py,adcp-wifi.socket,adcp-wifi@.service,50-wifi.conf}
           cd dist
           sha256sum ad_cp* compose.yaml ad-cp-server.container > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" ./* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

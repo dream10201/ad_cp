@@ -70,6 +70,10 @@ nav .attention{background:#e28716}
 dl{display:grid;grid-template-columns:115px 1fr;gap:9px 10px;padding:14px 0 18px;line-height:1.65}
 .actions{flex-wrap:wrap;gap:10px}
 .end{justify-content:flex-end}
+#wifi{margin-top:20px;padding-top:18px;border-top:1px solid var(--border)}
+#wifi select{flex:1}
+#wifi small{display:block;margin-top:9px;line-height:1.6}
+#wifiInfo .failed{color:#bd3330}
 .footer{margin-top:23px;border-top:1px solid var(--border);padding-top:15px}
 .link,.close{border:0;padding:4px;color:var(--blue)}
 .close{font-size:25px;color:var(--muted);line-height:1}

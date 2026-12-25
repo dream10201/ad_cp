@@ -64,6 +64,12 @@
 <div id="normal" class="actions"><button data-act="check">检查到期日</button><button data-act="pause">暂停自动改密</button><button data-act="change" class="primary">立即改密</button></div>
 <div id="resolve" hidden><p>上次请求的结果未确认。请核实域账户实际状态，再选择对应结果。确认后仍保持暂停。</p>
 <div class="actions"><button data-act="unchanged">已确认原密码有效</button><button data-act="applied">已确认新密码生效</button></div></div>
+<section id="wifi" hidden>
+<div class="row"><h3>Wi-Fi 密码同步</h3><button type="button" data-act="sync-wifi">立即同步</button></div>
+<dl id="wifiInfo"></dl>
+<div class="row"><select id="wifiProfile" aria-label="企业 Wi-Fi 连接"></select><button data-act="bind-wifi">保存绑定</button></div>
+<small>改密成功后更新宿主机保存的密码，当前连接保持在线。绑定时不写入密码。</small>
+</section>
 <div class="row footer"><button data-act="reveal" class="link">查看密码</button><button data-act="delete" class="link danger">删除账户</button></div>
 </section></div>
 </main></div>

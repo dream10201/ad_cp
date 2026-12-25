@@ -1,6 +1,7 @@
 use crate::account::{Entry, Expiry, Policy, filetime};
 use crate::domain::Domain;
 use crate::vault::random;
+use crate::wifi::Binding;
 use chrono::{DateTime, Days, Local, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -79,6 +80,8 @@ pub struct Record {
     pub plan: Plan,
     pub report: Report,
     pub secrets: Secrets,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wifi: Option<Binding>,
 }
 
 #[derive(Serialize)]
@@ -90,6 +93,7 @@ pub struct View<'a> {
     remaining: usize,
     pending: bool,
     webhook: bool,
+    wifi: &'a Option<Binding>,
 }
 
 fn password(s: &str) -> Result<()> {
@@ -145,6 +149,7 @@ impl Record {
             remaining: self.secrets.queue.len(),
             pending: self.pending(),
             webhook: !self.secrets.webhook.is_empty(),
+            wifi: &self.wifi,
         }
     }
 
@@ -183,9 +188,17 @@ impl Record {
                 plan: edit.plan,
                 report: Report::default(),
                 secrets: Secrets::default(),
+                wifi: None,
             }
         };
         if let Some(current) = edit.current {
+            if current != record.secrets.current
+                && let Some(wifi) = &mut record.wifi
+            {
+                wifi.synced = None;
+                wifi.retry = None;
+                wifi.error.clear();
+            }
             record.secrets.current.zeroize();
             record.secrets.current = current;
             record.report.needs_password = false;
@@ -343,7 +356,21 @@ impl Record {
         Ok(())
     }
 
+    pub fn wifi_due(&self, now: i64) -> bool {
+        !self.pending()
+            && !self.report.needs_password
+            && self
+                .wifi
+                .as_ref()
+                .and_then(|w| w.retry)
+                .is_some_and(|t| t <= now)
+    }
+
     pub fn applied(&mut self, now: i64) {
+        if let Some(wifi) = &mut self.wifi {
+            wifi.retry = Some(now);
+            wifi.error.clear();
+        }
         self.secrets.current.zeroize();
         self.secrets.current = std::mem::take(&mut self.secrets.pending);
         if self.plan.mode == Mode::Queue {

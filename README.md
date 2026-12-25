@@ -69,3 +69,22 @@ Compose 自动创建两个持久卷。服务启动时解密到内存并恢复定
 | `domain-ca.pem` | LDAPS 使用的内部 CA 证书链，PEM 格式。写入 `system` 可恢复系统信任库 |
 
 自动改密默认关闭。启用后按服务器时区在计划时间到达后的首次检查执行。预设密码按顺序使用，用完暂停。随机密码可在管理台再次验证管理口令后查看。认证失败或改密结果不明时暂停，需人工核实。其他设备保存的域密码需要同步更新。
+
+### 企业 Wi-Fi 密码同步（可选）
+
+适用于使用 NetworkManager 和 root Podman Quadlet 的 Debian 13 宿主机。支持由系统保存密码的 PEAP、TTLS 和 EAP-PWD 连接。Wi-Fi 和域账户须使用相同的登录凭据。请先按组织要求配置认证服务器和 CA 证书。
+
+从同一 [Release](https://github.com/dream10201/ad_cp/releases/latest) 下载并校验 `ad_cp-wifi.tar.gz`。安装参数为允许更新的连接 UUID，可指定多个。
+
+```sh
+apt-get update
+apt-get install python3-dbus
+tar -xzf ad_cp-wifi.tar.gz
+nmcli -f NAME,UUID,TYPE connection show
+wifi/install.sh "$(nmcli -g connection.uuid connection show id 公司WiFi)"
+systemctl restart ad-cp-server.service
+```
+
+在管理台选择域账户，在「Wi-Fi 密码同步」中选择连接并保存绑定。每个连接只能绑定一个账户。绑定时核对登录名，不写入密码。「立即同步」仅更新 NetworkManager 保存的密码，不触发域改密或重连。
+
+域改密成功或人工确认新密码生效后同步。失败时单独重试，间隔 15 分钟。解除绑定会取消重试，保留 Wi-Fi 已保存的密码。宿主机上的凭据由 NetworkManager 保存，不受容器密钥卷保护。

@@ -11,6 +11,7 @@ use zeroize::Zeroize;
 
 pub struct Engine {
     pub store: Store,
+    pub wifi: crate::wifi::Wifi,
     pub gate: Arc<Mutex<()>>,
     pub tls: ad::Tls,
     pub client: reqwest::Client,
@@ -32,7 +33,7 @@ impl Engine {
             "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key={}",
             r.secrets.webhook
         );
-        let text = format!(
+        let mut text = format!(
             "域账户助手\n{} @ {}\n{}\n已完成改密 {} 次，剩余预设 {} 组",
             r.plan.user,
             r.plan.domain,
@@ -40,6 +41,12 @@ impl Engine {
             r.report.serial,
             r.secrets.queue.len()
         );
+        if let Some(wifi) = &r.wifi
+            && !wifi.error.is_empty()
+        {
+            text.push_str("\nWi-Fi 同步失败，将单独重试。");
+            text.push_str(&wifi.error);
+        }
         let sent = async {
             let rsp = self
                 .client
@@ -68,6 +75,33 @@ impl Engine {
     async fn alert(&self, r: &mut Record) -> Result<()> {
         self.store.save(r)?;
         self.notify(r).await
+    }
+
+    pub async fn sync_wifi(&self, r: &mut Record, alert: bool) -> Result<()> {
+        if r.pending() || r.report.needs_password {
+            return Err("请先确认当前域密码");
+        }
+        let wifi = r.wifi.as_ref().ok_or("请先绑定 Wi-Fi")?;
+        let result = self.wifi.request(r, &wifi.uuid, true).await;
+        let now = Utc::now().timestamp();
+        let target = r.wifi.as_mut().unwrap();
+        let first_failure = target.error.is_empty() && result.is_err();
+        match result {
+            Ok(()) => {
+                target.synced = Some(now);
+                target.retry = None;
+                target.error.clear();
+            }
+            Err(reason) => {
+                target.retry = Some(now + 900);
+                target.error = reason.into();
+            }
+        }
+        self.store.save(r)?;
+        if alert && first_failure {
+            self.notify(r).await?;
+        }
+        Ok(())
     }
 
     pub async fn run(&self, r: &mut Record, op: Operation) -> Result<()> {
@@ -123,6 +157,9 @@ impl Engine {
             Change::Success => {
                 r.applied(Utc::now().timestamp());
                 self.store.save(r)?;
+                if r.wifi.is_some() {
+                    self.sync_wifi(r, false).await?;
+                }
                 if let Some(user) = session.refresh().await {
                     let set = crate::account::filetime(user.number("pwdLastSet"));
                     if set > r.report.previous_set {
@@ -155,13 +192,21 @@ impl Engine {
         }
     }
 
+    pub async fn scheduled(&self, r: &mut Record) -> Result<()> {
+        if r.wifi_due(Utc::now().timestamp()) {
+            self.sync_wifi(r, true).await
+        } else {
+            self.run(r, Operation::Scheduled).await
+        }
+    }
+
     pub async fn schedule(self: Arc<Self>) {
         loop {
             if let Ok(ids) = self.store.due(Utc::now().timestamp()) {
                 for id in ids {
                     let _guard = self.gate.lock().await;
                     if let Ok(mut r) = self.store.get(&id)
-                        && let Err(e) = self.run(&mut r, Operation::Scheduled).await
+                        && let Err(e) = self.scheduled(&mut r).await
                     {
                         eprintln!("定时检查未完成，{e}");
                     }

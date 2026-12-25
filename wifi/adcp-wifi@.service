@@ -1,0 +1,17 @@
+[Unit]
+Description=Update a saved enterprise Wi-Fi password
+After=NetworkManager.service
+
+[Service]
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/adcp-wifi.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+RuntimeMaxSec=9s
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX

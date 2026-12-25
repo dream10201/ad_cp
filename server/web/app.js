@@ -29,11 +29,14 @@ function maskPasswords() {
 document.querySelectorAll('.password input').forEach(addEye)
 document.addEventListener('submit',maskPasswords,true)
 document.addEventListener('reset',maskPasswords,true)
-let records = [], selected, editing, command, timer, revealTimer, expireTimer, working = false
+let records = [], profiles = {}, selected, editing, command, timer, revealTimer, expireTimer, working = false
 const active = () => records.find(r => r.id === selected)
 function signOut() {
   document.querySelectorAll('dialog[open]').forEach(d => d.close())
   records = []
+  profiles = {}
+  $('wifiInfo').replaceChildren()
+  $('wifiProfile').replaceChildren()
   selected = null
   clearTimeout(expireTimer)
   $('accounts').replaceChildren()
@@ -80,9 +83,40 @@ async function run(action,form) {
 }
 function state(r) {
   if (r.pending) return ['attention','待核实']
-  if (r.report.needs_password || r.report.notification_failed) return ['attention','需处理']
+  if (r.report.needs_password || r.report.notification_failed || r.wifi?.error) return ['attention','需处理']
   if (!r.plan.enabled) return ['','已暂停']
   return ['good','自动改密中']
+}
+function renderWifi(r) {
+  const w = r.wifi
+  const options = Object.entries(profiles)
+  show('wifi',!!w || options.length>0)
+  const picker = $('wifiProfile')
+  picker.replaceChildren(new Option('不同步',''))
+  for (const [id,name] of options) {
+    const taken = records.some(other=>other.id!==r.id && other.wifi?.uuid===id)
+    const option = new Option(name+(taken?'（已绑定）':''),id)
+    option.disabled = taken
+    picker.add(option)
+  }
+  if (w && !profiles[w.uuid]) picker.add(new Option('已失去授权',w.uuid))
+  picker.value = w?.uuid || ''
+  const info = $('wifiInfo')
+  info.replaceChildren()
+  if (w) {
+    const state = w.error || (w.retry ? '等待同步' : w.synced ? '已同步' : '等待首次同步')
+    const detail = node('dd',state)
+    if (w.error) detail.className='failed'
+    info.append(node('dt','同步状态'),detail,node('dt','上次成功'),node('dd',date(w.synced)))
+    if (w.retry) info.append(node('dt','下次重试'),node('dd',r.pending || r.report.needs_password ? '等待确认域密码' : date(w.retry)))
+  }
+  show('wifiInfo',!!w)
+  const update = () => {
+    document.querySelector('[data-act="sync-wifi"]').hidden = !w || !profiles[w.uuid] || picker.value!==w.uuid || r.pending || r.report.needs_password
+    document.querySelector('[data-act="bind-wifi"]').hidden = picker.value===(w?.uuid || '')
+  }
+  picker.onchange = update
+  update()
 }
 function render() {
   txt('stats',records.length+' 个账户 · '+ records.filter(r=>r.plan.enabled && !r.pending).length+' 个自动改密 · '+records.filter(r=>r.pending).length+' 个待核实')
@@ -124,6 +158,7 @@ function render() {
     ['企业微信',r.webhook?'已配置':'未配置']
   ]
   $('properties').replaceChildren(...rows.flatMap(([key,value])=>[node('dt',key),node('dd',value)]))
+  renderWifi(r)
   show('normal',!r.pending)
   show('resolve',r.pending)
   show('edit',!r.pending)
@@ -134,6 +169,7 @@ async function load() {
   const snapshot = await api('accounts')
   serverOffset = snapshot.offset
   records = snapshot.accounts
+  profiles = snapshot.wifi_profiles || {}
   txt('version','v'+snapshot.version)
   txt('clock','服务器 '+snapshot.time)
   show('dashboard',true)
@@ -238,6 +274,8 @@ $('planForm').onsubmit=e=>{
 }
 
 const prompts = {
+  'bind-wifi':['保存 Wi-Fi 绑定',''],
+  'sync-wifi':['立即同步 Wi-Fi','用当前已保存的域密码更新 Wi-Fi。不会向域控提交改密请求。'],
   change:['立即改密','将跳过计划时间，按当前设置提交一次改密。其他设备保存的密码也需要更新。'],
   reveal:['查看密码','仅在私人环境中查看。密码将在 30 秒后隐藏。'],
   delete:['删除账户','将删除本服务保存的账户、密码和计划，不会删除域账户。'],
@@ -246,7 +284,9 @@ const prompts = {
 }
 async function act(cmd,token){
   const r=active()
-  const result=await api('accounts/'+r.id+'/'+cmd,{revision:r.revision,token})
+  const input={revision:r.revision,token}
+  if (cmd==='bind-wifi') input.wifi=$('wifiProfile').value
+  const result=await api('accounts/'+r.id+'/'+cmd,input)
   if(cmd==='reveal'){
     show('authField',false)
     show('proceed',false)
@@ -270,7 +310,11 @@ async function act(cmd,token){
 document.querySelectorAll('[data-act]').forEach(el=>el.onclick=()=>{
   command=el.dataset.act
   if(['check','pause'].includes(command)) return run(()=>act(command,''))
-  const [title,detail]=prompts[command]
+  const [title,help]=prompts[command]
+  const target=profiles[$('wifiProfile').value]
+  const detail=command==='bind-wifi'
+    ? (target?'绑定 '+target+'，从下一次改密成功后开始同步。':'解除绑定并取消同步重试，保留 Wi-Fi 当前密码。')
+    : command==='sync-wifi' ? target+' · '+help : help
   txt('actionTitle',title)
   txt('actionHelp',active().plan.user+' @ '+active().plan.domain+' · '+detail)
   txt('cancel','取消')
@@ -298,6 +342,6 @@ document.addEventListener('visibilitychange',()=>{
   if($('confirm').open && !$('secrets').hidden) $('confirm').close()
 })
 setInterval(()=>{
-  if(!working&&!document.hidden&&!$('dashboard').hidden&&!document.querySelector('dialog[open]')) run(load)
+  if(!working&&!document.hidden&&!$('dashboard').hidden&&!document.querySelector('dialog[open]')&&$('wifiProfile').value===(active()?.wifi?.uuid||'')) run(load)
 },60000)
 load().catch(signOut)

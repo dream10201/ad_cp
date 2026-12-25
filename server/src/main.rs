@@ -8,6 +8,7 @@ mod engine;
 mod model;
 mod vault;
 mod web;
+mod wifi;
 
 use axum_server::tls_rustls::bind_rustls;
 use engine::Engine;
@@ -33,6 +34,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let (store, config::Runtime { admin, https, tls }) = vault::Store::open(&data, &keys).await?;
     let engine = Arc::new(Engine {
         store,
+        wifi: wifi::Wifi::load()?,
         gate: Arc::new(Mutex::new(())),
         tls,
         client: reqwest::Client::builder()

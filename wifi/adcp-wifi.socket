@@ -1,0 +1,13 @@
+[Unit]
+Description=AD password sync for NetworkManager
+
+[Socket]
+ListenStream=/run/adcp-wifi/update.sock
+Accept=yes
+DirectoryMode=0700
+SocketMode=0600
+RemoveOnStop=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

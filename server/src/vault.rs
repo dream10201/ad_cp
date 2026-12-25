@@ -443,7 +443,11 @@ impl Store {
             .iter()
             .map(|a| &a.record)
             .filter(|r| {
-                r.plan.enabled && !r.pending() && !r.report.needs_password && r.report.next <= now
+                r.wifi_due(now)
+                    || (r.plan.enabled
+                        && !r.pending()
+                        && !r.report.needs_password
+                        && r.report.next <= now)
             })
             .collect();
         due.sort_by_key(|r| r.report.next);
@@ -462,6 +466,17 @@ impl Store {
 
     pub fn save(&self, record: &mut Record) -> Result<()> {
         let mut accounts = self.accounts.lock().map_err(|_| IO_ERROR)?;
+        if let Some(target) = &record.wifi
+            && accounts.iter().any(|a| {
+                a.record.id != record.id
+                    && a.record
+                        .wifi
+                        .as_ref()
+                        .is_some_and(|w| w.uuid == target.uuid)
+            })
+        {
+            return Err("该 Wi-Fi 已绑定其他账户，请先解除绑定");
+        }
         let index = accounts.iter().position(|a| a.record.id == record.id);
         let number = match index {
             Some(i) if accounts[i].record.revision == record.revision => accounts[i].number,

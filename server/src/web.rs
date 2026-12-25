@@ -2,6 +2,7 @@ use crate::{
     engine::{Engine, Operation},
     model::{Edit, Record, Result},
     vault::{Store, token},
+    wifi::Binding,
 };
 use axum::{
     Json, Router,
@@ -164,6 +165,7 @@ async fn list(State(app): State<App>) -> HttpResult<Json<Value>> {
     let rows = app.engine.store.all().map_err(bad)?;
     Ok(Json(
         json!({"accounts":rows.iter().map(|r| r.view()).collect::<Vec<_>>(),
+        "wifi_profiles": &app.engine.wifi.profiles,
         "offset":chrono::Local::now().offset().local_minus_utc(),
         "time":chrono::Local::now().format("%Y-%m-%d %H:%M %:z").to_string(),
         "version":env!("CARGO_PKG_VERSION")}),
@@ -197,6 +199,7 @@ async fn create(State(app): State<App>, body: Bytes) -> HttpResult<Json<Value>> 
 #[derive(Deserialize, ZeroizeOnDrop)]
 struct Action {
     revision: i64,
+    wifi: Option<String>,
     #[serde(default)]
     token: String,
 }
@@ -217,7 +220,7 @@ async fn action(
     r.check_revision(input.revision).map_err(bad)?;
     if matches!(
         command.as_str(),
-        "change" | "reveal" | "applied" | "unchanged" | "delete"
+        "change" | "reveal" | "applied" | "unchanged" | "delete" | "bind-wifi" | "sync-wifi"
     ) && !app.auth.lock().unwrap().authorized(&input.token)
     {
         return Err(bad("管理口令不正确"));
@@ -239,6 +242,28 @@ async fn action(
             .map_err(bad)?;
             return Ok(Json(json!({"message":status})));
         }
+        "bind-wifi" => {
+            let uuid = input.wifi.as_deref().ok_or_else(|| bad("请选择 Wi-Fi"))?;
+            if !uuid.is_empty() {
+                engine.wifi.request(&r, uuid, false).await.map_err(bad)?;
+            }
+            if r.wifi.as_ref().map_or("", |w| &w.uuid) != uuid {
+                r.wifi = (!uuid.is_empty()).then(|| Binding {
+                    uuid: uuid.to_owned(),
+                    ..Binding::default()
+                });
+                engine.store.save(&mut r).map_err(bad)?;
+            }
+        }
+        "sync-wifi" => {
+            engine.sync_wifi(&mut r, true).await.map_err(bad)?;
+            let message = if r.wifi.as_ref().is_some_and(|w| w.retry.is_some()) {
+                "Wi-Fi 同步失败，将单独重试"
+            } else {
+                "已更新 Wi-Fi 保存的密码"
+            };
+            return Ok(Json(json!({"message":message})));
+        }
         "reveal" => {
             return Ok(Json(
                 json!({"current":r.secrets.current,"pending":r.secrets.pending}),
@@ -256,6 +281,9 @@ async fn action(
             }
             r.pause("已人工确认，检查后可重新开启自动改密");
             engine.store.save(&mut r).map_err(bad)?;
+            if command == "applied" && r.wifi.is_some() {
+                engine.sync_wifi(&mut r, true).await.map_err(bad)?;
+            }
         }
         "delete" if !r.pending() => {
             engine.store.delete(&r).map_err(bad)?;

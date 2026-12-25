@@ -456,3 +456,133 @@ async fn interrupted_key_migration_resumes_after_the_vault_swap() {
     let (_store, restored) = Store::open(dir, keys).await.unwrap();
     assert_eq!(restored.admin, runtime.admin);
 }
+
+#[tokio::test]
+async fn wifi_binding_is_unique_and_old_records_remain_readable() {
+    use crate::wifi::Binding;
+    let temp = tempdir().unwrap();
+    let (store, _) = Store::open(&temp.path().join("data"), &temp.path().join("keys"))
+        .await
+        .unwrap();
+    let mut first = Record::edit(None, edit()).unwrap();
+    let old = serde_json::to_value(&first).unwrap();
+    assert!(old.get("wifi").is_none());
+    assert!(
+        serde_json::from_value::<Record>(old)
+            .unwrap()
+            .wifi
+            .is_none()
+    );
+    first.wifi = Some(Binding {
+        uuid: "office".into(),
+        ..Binding::default()
+    });
+    store.save(&mut first).unwrap();
+    let mut second = Record::edit(None, edit()).unwrap();
+    second.plan.user = "bob".into();
+    second.wifi = first.wifi.clone();
+    assert!(store.save(&mut second).is_err());
+    first.wifi = None;
+    store.save(&mut first).unwrap();
+    store.save(&mut second).unwrap();
+}
+
+#[tokio::test]
+async fn wifi_retries_only_confirmed_password_even_when_rotation_is_paused() {
+    use crate::{
+        engine::Engine,
+        wifi::{Binding, Wifi},
+    };
+    use std::sync::Arc;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixListener,
+        sync::Mutex,
+    };
+
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let keys = temp.path().join("keys");
+    let (store, _) = Store::open(&data, &keys).await.unwrap();
+    let mut r = Record::edit(None, edit()).unwrap();
+    r.wifi = Some(Binding {
+        uuid: "office".into(),
+        ..Binding::default()
+    });
+    r.prepare(&info(), &Policy::default()).unwrap();
+    assert!(!r.wifi_due(END));
+    r.applied(1);
+    r.pause("已确认");
+    store.save(&mut r).unwrap();
+    drop(store);
+    let (store, config) = Store::open(&data, &keys).await.unwrap();
+    let engine = Engine {
+        store,
+        tls: config.tls,
+        client: reqwest::Client::new(),
+        gate: Arc::new(Mutex::new(())),
+        wifi: Wifi {
+            profiles: [("office".into(), "Test".into())].into(),
+            socket: temp.path().join("test.sock"),
+        },
+    };
+    let mut r = engine.store.get(&r.id).unwrap();
+    assert_eq!(engine.store.due(1).unwrap(), [r.id.clone()]);
+    engine.scheduled(&mut r).await.unwrap();
+    let failed = engine.store.get(&r.id).unwrap();
+    let w = failed.wifi.as_ref().unwrap();
+    assert!(!w.error.is_empty());
+    assert!(!failed.wifi_due(w.retry.unwrap() - 1));
+    assert!(failed.wifi_due(w.retry.unwrap()));
+    let mut new = edit();
+    new.revision = failed.revision;
+    new.queue = None;
+    new.current = Some("corrected".into());
+    assert!(
+        !Record::edit(Some(failed.clone()), new)
+            .unwrap()
+            .wifi_due(i64::MAX)
+    );
+
+    let listener = UnixListener::bind(&engine.wifi.socket).unwrap();
+    let server = tokio::spawn(async move {
+        for write in [false, true] {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let mut msg = Vec::new();
+            conn.read_to_end(&mut msg).await.unwrap();
+            let obj: serde_json::Value = serde_json::from_slice(&msg).unwrap();
+            assert_eq!(obj["uuid"], "office");
+            assert_eq!(obj["user"], "alice");
+            assert_eq!(obj["domain"], "corp.example");
+            if write {
+                assert_eq!(obj["password"], "First-Sample-123");
+            } else {
+                assert!(obj.get("password").is_none());
+            }
+            conn.write_all(b"ok\n").await.unwrap();
+        }
+    });
+    assert!(engine.wifi.request(&r, "other", false).await.is_err());
+    r.secrets.pending = "unconfirmed".into();
+    assert!(engine.sync_wifi(&mut r, true).await.is_err());
+    r.secrets.pending.clear();
+    r.report.needs_password = true;
+    assert!(engine.sync_wifi(&mut r, true).await.is_err());
+    r.report.needs_password = false;
+    engine.wifi.request(&r, "office", false).await.unwrap();
+    r.wifi.as_mut().unwrap().retry = Some(1);
+    engine.scheduled(&mut r).await.unwrap();
+    server.await.unwrap();
+    let r = engine.store.get(&r.id).unwrap();
+    let w = r.wifi.as_ref().unwrap();
+    assert!(w.synced.is_some() && w.retry.is_none() && w.error.is_empty());
+    assert!(!r.plan.enabled);
+    assert_eq!(r.report.serial, 1);
+    assert_eq!(r.secrets.queue, ["Second-Sample-123"]);
+    assert!(engine.store.due(i64::MAX).unwrap().is_empty());
+    assert!(
+        !serde_json::to_string(&r.view())
+            .unwrap()
+            .contains("First-Sample-123")
+    );
+}
