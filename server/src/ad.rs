@@ -7,7 +7,7 @@ use libgssapi::{
     oid::{GSS_MECH_KRB5, GSS_NT_KRB5_PRINCIPAL, OidSet},
 };
 use rustls::pki_types::{CertificateDer, pem::PemObject};
-use std::{process::Stdio, sync::Arc, time::Duration};
+use std::{env, io::Write, path::Path, process::Stdio, sync::Arc, time::Duration};
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 use zeroize::Zeroizing;
 
@@ -69,6 +69,7 @@ pub fn tls(ca: Option<&str>) -> Result<Tls> {
 pub enum Failure {
     Network(&'static str),
     Kerberos(&'static str),
+    Ticket(libgssapi::error::Error),
     Login,
     Read,
 }
@@ -117,6 +118,49 @@ async fn read(
     Ok((row.dn, result))
 }
 
+const CONTAINER_CONFIG: &str = "/etc/krb5.conf:/tmp/adcp-krb5.conf";
+
+fn kdc_profile(
+    realm: &str,
+    host: &str,
+) -> std::result::Result<Option<tempfile::NamedTempFile>, Failure> {
+    if env::var("KRB5_CONFIG").as_deref() != Ok(CONTAINER_CONFIG)
+        || Path::new("/etc/krb5.conf").exists()
+    {
+        return Ok(None);
+    }
+    let mut file = tempfile::Builder::new()
+        .prefix("adcp-krb5.conf")
+        .rand_bytes(0)
+        .tempfile_in("/tmp")
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                Failure::Network("上次 Kerberos 认证尚未结束，请稍后检查")
+            }
+            _ => Failure::Kerberos("无法创建临时 Kerberos 配置，请检查 /tmp 权限"),
+        })?;
+    write_kdc_config(&mut file, realm, host)?;
+    Ok(Some(file))
+}
+
+fn write_kdc_config(
+    out: &mut impl Write,
+    realm: &str,
+    host: &str,
+) -> std::result::Result<(), Failure> {
+    if !crate::domain::dns_name(realm)
+        || !crate::domain::dns_name(host)
+        || !host.ends_with(&format!(".{}", realm.to_ascii_lowercase()))
+    {
+        return Err(Failure::Kerberos("域控主机名与 Kerberos 域不匹配"));
+    }
+    writeln!(
+        out,
+        "[libdefaults]\n udp_preference_limit = 1\n[realms]\n {realm} = {{\n  kdc = {host}\n }}"
+    )
+    .map_err(|_| Failure::Kerberos("无法写入临时 Kerberos 配置"))
+}
+
 fn credentials(
     principal: &str,
     password: &str,
@@ -136,12 +180,13 @@ fn credentials(
 async fn sasl_bind(mut ldap: Ldap, record: &Record) -> std::result::Result<Ldap, Failure> {
     let realm = record.plan.domain.to_ascii_uppercase();
     let principal = format!("{}@{realm}", record.plan.user);
-    let service = format!("{}@{realm}", record.plan.host);
+    let host = record.plan.host.clone();
+    let service = format!("{host}@{realm}");
     let password = Zeroizing::new(record.secrets.current.clone());
     let bind = tokio::task::spawn_blocking(move || {
-        let cred = credentials(&principal, &password).map_err(|_| {
-            Failure::Kerberos("Kerberos 获取凭据失败，请检查域账号、密码、域内 DNS 和系统时间")
-        })?;
+        // 超时不会取消阻塞中的 GSSAPI，临时配置必须由该任务持有至绑定结束。
+        let _profile = kdc_profile(&realm, &host)?;
+        let cred = credentials(&principal, &password).map_err(Failure::Ticket)?;
         drop(password);
         let result = tokio::runtime::Handle::current()
             .block_on(timeout(
@@ -278,7 +323,11 @@ async fn kerberos(record: &Record) -> Change {
         record.plan.user,
         record.plan.domain.to_ascii_uppercase()
     );
-    let Ok(mut child) = Command::new("/usr/bin/kpasswd")
+    let mut command = Command::new("/usr/bin/kpasswd");
+    if env::var("KRB5_CONFIG").as_deref() == Ok(CONTAINER_CONFIG) {
+        command.env_remove("KRB5_CONFIG");
+    }
+    let Ok(mut child) = command
         .arg(principal)
         .env("KRB5CCNAME", "MEMORY:adcp")
         .env_remove("KRB5_TRACE")
@@ -302,5 +351,26 @@ async fn kerberos(record: &Record) -> Change {
         Change::Success
     } else {
         Change::Unknown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kdc_matches_selected_controller_and_rejects_foreign_hosts() {
+        let mut conf = Vec::new();
+        assert!(write_kdc_config(&mut conf, "CORP.EXAMPLE", "dc01.corp.example").is_ok());
+        let text = std::str::from_utf8(&conf).unwrap();
+        assert!(text.contains("CORP.EXAMPLE = {\n  kdc = dc01.corp.example\n }"));
+        assert!(text.contains("udp_preference_limit = 1"));
+        for host in [
+            "dc.other.example",
+            "dc.notcorp.example",
+            "dc\n kdc = another.corp.example",
+        ] {
+            assert!(write_kdc_config(&mut Vec::new(), "CORP.EXAMPLE", host).is_err());
+        }
     }
 }

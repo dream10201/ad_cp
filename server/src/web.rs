@@ -38,6 +38,7 @@ type HttpResult<T> = std::result::Result<T, (StatusCode, &'static str)>;
 fn bad(e: &'static str) -> (StatusCode, &'static str) {
     (StatusCode::BAD_REQUEST, e)
 }
+const SESSION_TTL: Duration = Duration::from_secs(30 * 60);
 const UNAUTHORIZED: (StatusCode, &str) = (StatusCode::UNAUTHORIZED, "请登录或检查管理口令");
 
 fn cookie(headers: &HeaderMap) -> &str {
@@ -71,14 +72,19 @@ impl Auth {
             self.sessions.remove(&old);
         }
         self.sessions
-            .insert(session.clone(), Instant::now() + Duration::from_secs(1800));
+            .insert(session.clone(), Instant::now() + SESSION_TTL);
         Ok(session)
     }
 
+    fn deadline(&self, session: &str) -> HttpResult<Instant> {
+        self.sessions
+            .get(session)
+            .copied()
+            .filter(|expiry| *expiry > Instant::now())
+            .ok_or(UNAUTHORIZED)
+    }
+
     fn change_password(&mut self, store: &Store, input: PasswordChange) -> Result<()> {
-        if !self.authorized(&input.token) {
-            return Err("当前管理口令不正确");
-        }
         if self.authorized(&input.new_token) {
             return Err("新管理口令不能与当前口令相同");
         }
@@ -94,17 +100,25 @@ async fn guard(State(app): State<App>, request: Request, next: Next) -> HttpResu
     if !request.headers().get("x-adcp").is_some_and(|v| v == "1") {
         return Err(UNAUTHORIZED);
     }
-    if request.uri().path() != "/api/login" {
-        let auth = app.auth.lock().unwrap();
-        if !auth
-            .sessions
-            .get(cookie(request.headers()))
-            .is_some_and(|expiry| *expiry > Instant::now())
-        {
-            return Err(UNAUTHORIZED);
-        }
+    if request.uri().path() == "/api/login" {
+        return Ok(next.run(request).await);
     }
-    Ok(next.run(request).await)
+    let deadline = app
+        .auth
+        .lock()
+        .unwrap()
+        .deadline(cookie(request.headers()))?;
+    let mut response = next.run(request).await;
+    let remaining = deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis();
+    if remaining == 0 {
+        return Err(UNAUTHORIZED);
+    }
+    response
+        .headers_mut()
+        .insert("x-adcp-session-ms", remaining.to_string().parse().unwrap());
+    Ok(response)
 }
 
 #[derive(Deserialize, ZeroizeOnDrop)]
@@ -114,7 +128,6 @@ struct Credentials {
 
 #[derive(Deserialize, ZeroizeOnDrop)]
 struct PasswordChange {
-    token: String,
     new_token: String,
 }
 
@@ -129,7 +142,8 @@ async fn login(State(app): State<App>, body: Bytes) -> HttpResult<impl IntoRespo
         [(
             header::SET_COOKIE,
             format!(
-                "__Host-adcp={session}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=1800"
+                "__Host-adcp={session}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={}",
+                SESSION_TTL.as_secs()
             ),
         )],
         Json(json!({})),
@@ -151,12 +165,15 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> impl IntoResponse
     signed_out()
 }
 
-async fn change_password(State(app): State<App>, body: Bytes) -> HttpResult<impl IntoResponse> {
+async fn change_password(
+    State(app): State<App>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> HttpResult<impl IntoResponse> {
     let input = serde_json::from_slice(&body).map_err(|_| bad("口令参数无效"))?;
-    app.auth
-        .lock()
-        .unwrap()
-        .change_password(&app.engine.store, input)
+    let mut auth = app.auth.lock().unwrap();
+    auth.deadline(cookie(&headers))?;
+    auth.change_password(&app.engine.store, input)
         .map_err(bad)?;
     Ok(signed_out())
 }
@@ -200,8 +217,6 @@ async fn create(State(app): State<App>, body: Bytes) -> HttpResult<Json<Value>> 
 struct Action {
     revision: i64,
     wifi: Option<String>,
-    #[serde(default)]
-    token: String,
 }
 
 async fn action(
@@ -218,20 +233,6 @@ async fn action(
     let input: Action = serde_json::from_slice(&body).map_err(|_| bad("操作参数无效"))?;
     let mut r = engine.store.get(&id).map_err(bad)?;
     r.check_revision(input.revision).map_err(bad)?;
-    if matches!(
-        command.as_str(),
-        "change"
-            | "reveal"
-            | "reveal-queue"
-            | "applied"
-            | "unchanged"
-            | "delete"
-            | "bind-wifi"
-            | "sync-wifi"
-    ) && !app.auth.lock().unwrap().authorized(&input.token)
-    {
-        return Err(bad("管理口令不正确"));
-    }
     match command.as_str() {
         "check" | "change" => {
             let op = if command == "change" {
@@ -346,6 +347,24 @@ mod tests {
         assert_eq!(cookie(&headers), "abc");
     }
 
+    #[test]
+    fn session_expires_without_sliding() {
+        let mut auth = Auth {
+            admin: Zeroizing::new("test".into()),
+            sessions: HashMap::new(),
+        };
+        assert!(auth.login("wrong").is_err());
+        let before = Instant::now();
+        let token = auth.login("test").unwrap();
+        let deadline = auth.deadline(&token).unwrap();
+        assert!(deadline >= before + Duration::from_secs(1800));
+        assert!(deadline <= Instant::now() + Duration::from_secs(1800));
+        assert_eq!(auth.deadline(&token).unwrap(), deadline);
+        assert!(auth.deadline("").is_err());
+        auth.sessions.insert(token.clone(), Instant::now());
+        assert!(auth.deadline(&token).is_err());
+    }
+
     #[tokio::test]
     async fn password_change_revokes_sessions_only_after_commit() {
         let temp = tempfile::tempdir().unwrap();
@@ -362,29 +381,27 @@ mod tests {
         };
         auth.login(old).unwrap();
         auth.login(old).unwrap();
-        let change = |current: &str, next: &str| PasswordChange {
-            token: current.into(),
+        let change = |next: &str| PasswordChange {
             new_token: next.into(),
         };
         let file = data.join("vault/config.enc");
         let raw = fs::read(&file).unwrap();
         for input in [
-            change("incorrect", &new),
-            change(old, old),
-            change(old, &new[..11]),
-            change(old, &"a".repeat(257)),
-            change(old, &format!("{new} ")),
+            change(old),
+            change(&new[..11]),
+            change(&"a".repeat(257)),
+            change(&format!("{new} ")),
         ] {
             assert!(auth.change_password(&store, input).is_err());
         }
         assert_eq!(fs::read(&file).unwrap(), raw);
         fs::remove_file(&file).unwrap();
-        assert!(auth.change_password(&store, change(old, &new)).is_err());
+        assert!(auth.change_password(&store, change(&new)).is_err());
         assert!(auth.authorized(old));
         assert_eq!(auth.sessions.len(), 2);
         fs::write(&file, raw).unwrap();
 
-        auth.change_password(&store, change(old, &new)).unwrap();
+        auth.change_password(&store, change(&new)).unwrap();
         assert!(auth.sessions.is_empty());
         assert!(auth.login(old).is_err());
         assert!(auth.login(&new).is_ok());

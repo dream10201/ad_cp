@@ -24,6 +24,37 @@ pub enum Operation {
     Change,
 }
 
+pub(crate) fn ticket_failure(r: &mut Record, err: libgssapi::error::Error, now: i64) {
+    let code = err.minor as i32;
+    let major = err.major.bits();
+    // MIT Kerberos 的有符号错误码经 GSSAPI 的 OM_uint32 返回。
+    let (description, temporary) = match code {
+        -1765328228 => ("无法联系 KDC，请检查域控和 88 端口", true),
+        -1765328164 | -1765328230 => ("无法定位 KDC，请检查域内 DNS 和域名", true),
+        -1765328355 => ("KDC 暂时无法提供服务", true),
+        -1765328347 | -1765328236 => ("与域控时间偏差过大，请检查时钟同步", false),
+        -1765328360 | -1765328174 | -1765328353 => {
+            ("预身份验证失败，请核实域账户和当前密码", false)
+        }
+        -1765328366 => ("账户已锁定、禁用或被撤销", false),
+        -1765328378 => ("KDC 找不到该域账户", false),
+        -1765328361 => ("域密码已过期", false),
+        -1765328383 => ("域账户已过期", false),
+        -1765328372 => ("域策略拒绝认证", false),
+        -1765328370 => ("KDC 不支持所请求的加密类型", false),
+        -1765328237 => ("KDC 响应与请求不匹配，请核实域名和登录名", false),
+        _ => ("获取凭据失败，请核实 Kerberos 配置", false),
+    };
+    eprintln!("Kerberos 获取凭据失败 GSS={major} minor={code}");
+    let message = format!("Kerberos {description}（GSS {major}，错误码 {code}）");
+    if temporary {
+        r.report.next = now + i64::from(r.plan.interval) * 3600;
+        r.report.status = message;
+    } else {
+        r.pause(&message);
+    }
+}
+
 impl Engine {
     async fn notify(&self, r: &mut Record) -> Result<()> {
         if r.secrets.webhook.is_empty() {
@@ -127,6 +158,7 @@ impl Engine {
                         r.report.next = Utc::now().timestamp() + i64::from(r.plan.interval) * 3600;
                         r.report.status = message.into();
                     }
+                    Failure::Ticket(error) => ticket_failure(r, error, Utc::now().timestamp()),
                     Failure::Kerberos(message) => r.pause(message),
                     Failure::Read => r.pause("无法读取本人的域账户或到期信息，请检查目录权限"),
                 }

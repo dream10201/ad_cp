@@ -635,3 +635,33 @@ async fn wifi_retries_only_confirmed_password_even_when_rotation_is_paused() {
             .contains("First-Sample-123")
     );
 }
+
+#[test]
+fn ticket_errors_distinguish_connectivity_from_authentication() {
+    use libgssapi::error::{Error, MajorFlags};
+    let err = |code: i32| Error {
+        major: MajorFlags::GSS_S_FAILURE,
+        minor: code as u32,
+    };
+    let mut record = Record::edit(None, edit()).unwrap();
+    record.report.expiry = Some(END);
+    for code in [-1765328228, -1765328164, -1765328230, -1765328355] {
+        crate::engine::ticket_failure(&mut record, err(code), 42);
+        assert!(record.plan.enabled);
+        assert_eq!(record.report.next, 42 + 6 * 3600);
+        assert_eq!(record.report.expiry, Some(END));
+        assert!(record.report.status.contains(&code.to_string()));
+        assert!(!record.report.status.contains("alice"));
+        assert!(!record.pending());
+    }
+    record.plan.enabled = false;
+    crate::engine::ticket_failure(&mut record, err(-1765328228), 42);
+    assert!(!record.plan.enabled);
+    for code in [-1765328360, -1765328366, -1765328347, -1765328361, 0] {
+        record.plan.enabled = true;
+        crate::engine::ticket_failure(&mut record, err(code), 42);
+        assert!(!record.plan.enabled && !record.pending());
+        assert_eq!(record.secrets.queue.len(), 2);
+        assert_eq!(record.report.serial, 0);
+    }
+}

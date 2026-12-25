@@ -21,7 +21,7 @@ function addEye(input) {
   input.spellcheck = false
   input.autocapitalize = 'none'
   button.onclick = () => {
-    if (input.hasAttribute('data-saved') && !input.value) return confirmAction('reveal-queue',input)
+    if (input.hasAttribute('data-saved') && !input.value) return run(()=>revealSaved(input),$('planForm'))
     setVisible(input, input.type === 'password')
   }
   input.after(button)
@@ -33,9 +33,15 @@ function maskPasswords(event) {
 document.querySelectorAll('.password input').forEach(addEye)
 document.addEventListener('submit',maskPasswords,true)
 document.addEventListener('reset',maskPasswords,true)
-let records = [], profiles = {}, selected, editing, command, timer, revealTimer, expireTimer, working = false
+let records = [], profiles = {}, selected, editing, command, timer, expireTimer, expiresAt = 0, session = 0, working = false
 const active = () => records.find(r => r.id === selected)
 function signOut() {
+  session++
+  expiresAt = 0
+  $('secrets').replaceChildren()
+  $('passwords').replaceChildren()
+  $('planForm').reset()
+  $('adminForm').reset()
   document.querySelectorAll('dialog[open]').forEach(d => d.close())
   records = []
   profiles = {}
@@ -51,17 +57,27 @@ function signOut() {
   $('admin').focus()
 }
 async function api(path, input) {
+  const generation = session
   const response = await fetch('/api/' + path, {
     method: input === undefined ? 'GET' : 'POST',
     headers: {'X-ADCP':'1','Content-Type':'application/json'},
     body: input === undefined ? undefined : JSON.stringify(input)
   })
+  if (generation !== session) throw Error('登录已失效')
   if (response.status === 401) {
     signOut()
     throw Error(path === 'login' ? '管理口令不正确' : '登录会话无效或已过期，请重新登录')
   }
   if (!response.ok) throw Error((await response.text()).slice(0,200) || '请求失败')
-  return response.json()
+  const remaining = Number(response.headers.get('X-ADCP-Session-Ms'))
+  if (remaining > 0) {
+    expiresAt = Math.min(expiresAt || Infinity, Date.now()+remaining)
+    clearTimeout(expireTimer)
+    expireTimer = setTimeout(signOut,Math.max(0,expiresAt-Date.now()))
+  }
+  const result = await response.json()
+  if (generation !== session) throw Error('登录已失效')
+  return result
 }
 function notify(text) {
   clearTimeout(timer)
@@ -186,7 +202,6 @@ $('loginForm').onsubmit = e => {
     const token = $('admin').value
     $('admin').value = ''
     await api('login',{token})
-    expireTimer = setTimeout(signOut,1800000)
     await load()
   },e.target)
 }
@@ -202,15 +217,20 @@ $('adminForm').onsubmit = e => {
   run(async()=>{
     const next = $('newAdmin').value
     if (next !== $('repeatAdmin').value) throw Error('两次输入的新口令不一致')
-    await api('password',{token:$('oldAdmin').value,new_token:next})
+    await api('password',{new_token:next})
     signOut()
     notify('管理口令已修改，请使用新口令登录')
   },e.target)
 }
 
-let queueTarget, queueTimer
+async function revealSaved(field){
+  const account=editing
+  const result=await api('accounts/'+account.id+'/reveal-queue',{revision:account.revision})
+  if(document.hidden || !field.isConnected || editing!==account || !field.hasAttribute('data-saved')) return
+  field.value=result.queue[field.dataset.saved]
+  setVisible(field,true)
+}
 function clearSavedPasswords(){
-  clearTimeout(queueTimer)
   for(const input of $('passwords').querySelectorAll('input')){
     if(input.hasAttribute('data-saved')) input.value=''
     if(input.type==='text') setVisible(input,false)
@@ -283,7 +303,7 @@ fields.protocol.onchange=protocolChanged
 $('add').onclick=$('first').onclick=()=>openEditor(null)
 $('edit').onclick=()=>openEditor(active())
 document.querySelectorAll('[data-close]').forEach(el=>el.onclick=()=>el.closest('dialog').close())
-$('editor').onclose=()=>{ clearTimeout(queueTimer); $('planForm').reset(); $('passwords').replaceChildren(); editing=null }
+$('editor').onclose=()=>{ $('planForm').reset(); $('passwords').replaceChildren(); editing=null }
 $('planForm').onsubmit=e=>{
   e.preventDefault()
   run(async()=>{
@@ -304,32 +324,23 @@ $('planForm').onsubmit=e=>{
 }
 
 const prompts = {
-  'reveal-queue':['查看待用密码','验证后可在 30 秒内逐条查看，切到后台会立即隐藏。'],
   'bind-wifi':['保存 Wi-Fi 绑定',''],
   'sync-wifi':['立即同步 Wi-Fi','用当前已保存的域密码更新 Wi-Fi。不会向域控提交改密请求。'],
   change:['立即改密','将跳过计划时间，按当前设置提交一次改密。其他设备保存的密码也需要更新。'],
-  reveal:['查看密码','仅在私人环境中查看。密码将在 30 秒后隐藏。'],
   delete:['删除账户','将删除本服务保存的账户、密码和计划，不会删除域账户。'],
   applied:['确认新密码生效','待确认密码将成为当前密码。队列模式下消费一组，自动改密保持暂停。'],
   unchanged:['确认原密码有效','丢弃待确认记录，保留原密码和队列，自动改密保持暂停。']
 }
-async function act(cmd,token){
-  const r=cmd==='reveal-queue'?editing:active()
-  const input={revision:r.revision,token}
+async function act(cmd){
+  const r=active()
+  const input={revision:r.revision}
   if (cmd==='bind-wifi') input.wifi=$('wifiProfile').value
   const result=await api('accounts/'+r.id+'/'+cmd,input)
-  if(cmd==='reveal-queue'){
-    if(!$('confirm').open || document.hidden || !queueTarget?.isConnected) return
-    for(const input of $('passwords').querySelectorAll('[data-saved]')){
-      input.value=result.queue[input.dataset.saved]
-    }
-    setVisible(queueTarget,true)
-    queueTimer=setTimeout(clearSavedPasswords,30000)
-    $('confirm').close()
-    return
-  }
   if(cmd==='reveal'){
-    show('authField',false)
+    if(document.hidden) return
+    txt('actionTitle','查看密码')
+    txt('actionHelp',r.plan.user+' @ '+r.plan.domain)
+    $('actionForm').querySelector('.error').textContent=''
     show('proceed',false)
     txt('cancel','关闭')
     for (const [key,name] of [['current','当前记录'],['pending','待核实的新密码']]) {
@@ -341,17 +352,16 @@ async function act(cmd,token){
       $('secrets').append(label)
     }
     show('secrets',true)
-    revealTimer=setTimeout(()=>$('confirm').close(),30000)
+    $('confirm').showModal()
     return
   }
   $('confirm').close()
   await load()
   notify(result.message||'操作已完成')
 }
-function confirmAction(cmd,field){
+function confirmAction(cmd){
   command=cmd
-  queueTarget=field
-  if(['check','pause'].includes(command)) return run(()=>act(command,''))
+  if(['check','pause','reveal'].includes(cmd)) return run(()=>act(cmd))
   const [title,help]=prompts[command]
   const target=profiles[$('wifiProfile').value]
   const detail=command==='bind-wifi'
@@ -360,8 +370,6 @@ function confirmAction(cmd,field){
   txt('actionTitle',title)
   txt('actionHelp',active().plan.user+' @ '+active().plan.domain+' · '+detail)
   txt('cancel','取消')
-  txt('proceed',command==='reveal'||queueTarget?'查看':'确认')
-  show('authField',true)
   show('proceed',true)
   $('actionForm').querySelector('.error').textContent=''
   $('confirm').showModal()
@@ -369,18 +377,15 @@ function confirmAction(cmd,field){
 document.querySelectorAll('[data-act]').forEach(el=>el.onclick=()=>confirmAction(el.dataset.act))
 $('actionForm').onsubmit=e=>{
   e.preventDefault()
-  const token=e.target.elements.auth.value
-  e.target.reset()
-  run(()=>act(command,token),e.target)
+  run(()=>act(command),e.target)
 }
 $('confirm').onclose=()=>{
-  queueTarget=null
-  clearTimeout(revealTimer)
   $('secrets').replaceChildren()
   show('secrets',false)
   $('actionForm').reset()
 }
 document.addEventListener('visibilitychange',()=>{
+  if(expiresAt && Date.now()>=expiresAt) return signOut()
   if(!document.hidden) return
   maskPasswords()
   clearSavedPasswords()

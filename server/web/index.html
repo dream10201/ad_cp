@@ -29,7 +29,7 @@
 <div class="password"><label for="admin">管理口令</label><input type="password" id="admin" required placeholder="输入服务端管理口令" autocomplete="current-password"></div>
 <p class="error" role="alert"></p>
 <button class="primary">登录管理台</button>
-<small>管理口令与 Windows 域密码相互独立。</small>
+<small>管理口令与域密码相互独立。登录后 30 分钟到期。</small>
 </form>
 </main>
 <div id="dashboard" hidden>
@@ -77,7 +77,6 @@
 <form id="adminForm" method="post">
 <h2 id="adminTitle">修改管理口令</h2>
 <p>仅修改管理台口令。保存后，所有设备都需要重新登录。</p>
-<div class="password"><label for="oldAdmin">当前管理口令</label><input id="oldAdmin" type="password" autocomplete="current-password" required></div>
 <div class="password"><label for="newAdmin">新管理口令</label><input id="newAdmin" type="password" autocomplete="new-password" required minlength="12" maxlength="256" aria-describedby="adminRule"></div>
 <small id="adminRule">使用 12 至 256 个英文字母、数字或半角符号，不含空格。</small>
 <div class="password"><label for="repeatAdmin">确认新管理口令</label><input id="repeatAdmin" type="password" autocomplete="new-password" required></div>
@@ -118,7 +117,6 @@
 </form></dialog>
 <dialog id="confirm"><form id="actionForm" autocomplete="off">
 <h2 id="actionTitle"></h2><p id="actionHelp"></p>
-<div class="password" id="authField"><label for="auth">再次输入管理口令</label><input type="password" id="auth" name="auth" autocomplete="off"></div>
 <div id="secrets" hidden></div>
 <p class="error" role="alert"></p>
 <div class="actions end"><button type="button" id="cancel" data-close>取消</button><button id="proceed" class="primary">确认</button></div>

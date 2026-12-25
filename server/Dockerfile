@@ -17,7 +17,7 @@ RUN apt-get update \
     && chown 10001:10001 /data /keys \
     && chmod 700 /data /keys
 COPY --from=build /src/server/target/release/ad_cp-server /ad_cp-server
-ENV ADCP_DATA=/data ADCP_KEYS=/keys TZ=Asia/Shanghai
+ENV ADCP_DATA=/data ADCP_KEYS=/keys TZ=Asia/Shanghai KRB5_CONFIG=/etc/krb5.conf:/tmp/adcp-krb5.conf
 VOLUME ["/data", "/keys"]
 EXPOSE 8443
 USER 10001:10001
