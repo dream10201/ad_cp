@@ -35,7 +35,7 @@
 
 ## 容器服务端
 
-服务端支持 Linux ARM64 和 AMD64。默认镜像为 `ghcr.io/dream10201/ad-cp-server:latest`。使用 [compose.yaml](https://github.com/dream10201/ad_cp/releases/latest/download/compose.yaml) 部署。
+服务端支持 Linux ARM64 和 AMD64。默认镜像为 `ghcr.io/dream10201/ad-cp-server:latest`。可使用 Docker Compose 的 [compose.yaml](https://github.com/dream10201/ad_cp/releases/latest/download/compose.yaml) 或以 root 运行的 Podman Quadlet 文件 [ad-cp-server.container](https://github.com/dream10201/ad_cp/releases/latest/download/ad-cp-server.container) 部署。
 
 ```sh
 docker compose up -d
@@ -44,6 +44,8 @@ docker compose exec -T server /ad_cp-server web-cert > web.crt
 ```
 
 管理台使用 HTTPS，默认端口为 8443。首次启动生成管理口令和自签名证书。可在首次启动前将 `ADCP_HOST` 设为访问域名或 IP。请通过可信渠道核对导出的 `web.crt`。仅向受信任的管理网络开放。
+
+登录后可在右上角选择“修改口令”。验证当前管理口令并保存后，所有设备都需重新登录。域账户密码和轮换计划不受影响。
 
 服务端需要能解析域控主机名。查询到期日和密码策略使用 LDAPS，域控证书须与主机名匹配。可选的 Kerberos 改密还需要域内 Kerberos DNS 记录或挂载 `/etc/krb5.conf`。
 

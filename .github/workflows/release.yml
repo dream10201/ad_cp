@@ -137,7 +137,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp compose.yaml dist/
+          cp compose.yaml ad-cp-server.container dist/
           cd dist
-          sha256sum ad_cp* compose.yaml > SHA256SUMS
+          sha256sum ad_cp* compose.yaml ad-cp-server.container > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" ./* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

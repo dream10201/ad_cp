@@ -1,7 +1,7 @@
 use crate::{
     engine::{Engine, Operation},
     model::{Edit, Record, Result},
-    vault::token,
+    vault::{Store, token},
 };
 use axum::{
     Json, Router,
@@ -20,13 +20,17 @@ use std::{
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 #[derive(Clone)]
 struct App {
     engine: Arc<Engine>,
-    admin: Arc<Zeroizing<String>>,
-    sessions: Arc<Mutex<HashMap<String, Instant>>>,
+    auth: Arc<Mutex<Auth>>,
+}
+
+struct Auth {
+    admin: Zeroizing<String>,
+    sessions: HashMap<String, Instant>,
 }
 
 type HttpResult<T> = std::result::Result<T, (StatusCode, &'static str)>;
@@ -37,18 +41,51 @@ const UNAUTHORIZED: (StatusCode, &str) = (StatusCode::UNAUTHORIZED, "请登录�
 
 fn cookie(headers: &HeaderMap) -> &str {
     headers
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
-            v.split(';')
-                .find_map(|pair| pair.trim().strip_prefix("__Host-adcp="))
-        })
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|pair| pair.trim().strip_prefix("__Host-adcp="))
         .unwrap_or_default()
 }
 
-impl App {
+impl Auth {
     fn authorized(&self, token: &str) -> bool {
         bool::from(token.as_bytes().ct_eq(self.admin.as_bytes()))
+    }
+
+    fn login(&mut self, supplied: &str) -> HttpResult<String> {
+        if !self.authorized(supplied) {
+            return Err(UNAUTHORIZED);
+        }
+        let session = token().map_err(bad)?;
+        self.sessions.retain(|_, expiry| *expiry > Instant::now());
+        if self.sessions.len() >= 8
+            && let Some(old) = self
+                .sessions
+                .iter()
+                .min_by_key(|(_, expiry)| *expiry)
+                .map(|(s, _)| s.clone())
+        {
+            self.sessions.remove(&old);
+        }
+        self.sessions
+            .insert(session.clone(), Instant::now() + Duration::from_secs(1800));
+        Ok(session)
+    }
+
+    fn change_password(&mut self, store: &Store, input: PasswordChange) -> Result<()> {
+        if !self.authorized(&input.token) {
+            return Err("当前管理口令不正确");
+        }
+        if self.authorized(&input.new_token) {
+            return Err("新管理口令不能与当前口令相同");
+        }
+        store.set_admin(&input.new_token, || {
+            self.admin.zeroize();
+            self.admin.push_str(&input.new_token);
+            self.sessions.clear();
+        })
     }
 }
 
@@ -57,8 +94,9 @@ async fn guard(State(app): State<App>, request: Request, next: Next) -> HttpResu
         return Err(UNAUTHORIZED);
     }
     if request.uri().path() != "/api/login" {
-        let sessions = app.sessions.lock().unwrap();
-        if !sessions
+        let auth = app.auth.lock().unwrap();
+        if !auth
+            .sessions
             .get(cookie(request.headers()))
             .is_some_and(|expiry| *expiry > Instant::now())
         {
@@ -68,29 +106,24 @@ async fn guard(State(app): State<App>, request: Request, next: Next) -> HttpResu
     Ok(next.run(request).await)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ZeroizeOnDrop)]
 struct Credentials {
     token: String,
 }
 
+#[derive(Deserialize, ZeroizeOnDrop)]
+struct PasswordChange {
+    token: String,
+    new_token: String,
+}
+
 async fn login(State(app): State<App>, body: Bytes) -> HttpResult<impl IntoResponse> {
     let input: Credentials = serde_json::from_slice(&body).map_err(|_| UNAUTHORIZED)?;
-    if !app.authorized(&input.token) {
+    let session = app.auth.lock().unwrap().login(&input.token);
+    if session.is_err() {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        return Err(UNAUTHORIZED);
     }
-    let session = token().map_err(bad)?;
-    let mut sessions = app.sessions.lock().unwrap();
-    sessions.retain(|_, expiry| *expiry > Instant::now());
-    if sessions.len() >= 8
-        && let Some(old) = sessions
-            .iter()
-            .min_by_key(|(_, expiry)| *expiry)
-            .map(|(s, _)| s.clone())
-    {
-        sessions.remove(&old);
-    }
-    sessions.insert(session.clone(), Instant::now() + Duration::from_secs(1800));
+    let session = session?;
     Ok((
         [(
             header::SET_COOKIE,
@@ -102,8 +135,7 @@ async fn login(State(app): State<App>, body: Bytes) -> HttpResult<impl IntoRespo
     ))
 }
 
-async fn logout(State(app): State<App>, headers: HeaderMap) -> impl IntoResponse {
-    app.sessions.lock().unwrap().remove(cookie(&headers));
+fn signed_out() -> impl IntoResponse {
     (
         [(
             header::SET_COOKIE,
@@ -111,6 +143,21 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> impl IntoResponse
         )],
         Json(json!({})),
     )
+}
+
+async fn logout(State(app): State<App>, headers: HeaderMap) -> impl IntoResponse {
+    app.auth.lock().unwrap().sessions.remove(cookie(&headers));
+    signed_out()
+}
+
+async fn change_password(State(app): State<App>, body: Bytes) -> HttpResult<impl IntoResponse> {
+    let input = serde_json::from_slice(&body).map_err(|_| bad("口令参数无效"))?;
+    app.auth
+        .lock()
+        .unwrap()
+        .change_password(&app.engine.store, input)
+        .map_err(bad)?;
+    Ok(signed_out())
 }
 
 async fn list(State(app): State<App>) -> HttpResult<Json<Value>> {
@@ -147,7 +194,7 @@ async fn create(State(app): State<App>, body: Bytes) -> HttpResult<Json<Value>> 
     Ok(Json(json!({"id":id})))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ZeroizeOnDrop)]
 struct Action {
     revision: i64,
     #[serde(default)]
@@ -171,7 +218,7 @@ async fn action(
     if matches!(
         command.as_str(),
         "change" | "reveal" | "applied" | "unchanged" | "delete"
-    ) && !app.authorized(&input.token)
+    ) && !app.auth.lock().unwrap().authorized(&input.token)
     {
         return Err(bad("管理口令不正确"));
     }
@@ -221,12 +268,15 @@ async fn action(
 pub fn router(engine: Arc<Engine>, admin: Zeroizing<String>) -> Router {
     let app = App {
         engine,
-        admin: Arc::new(admin),
-        sessions: Default::default(),
+        auth: Arc::new(Mutex::new(Auth {
+            admin,
+            sessions: HashMap::new(),
+        })),
     };
     Router::new()
         .route("/api/login",post(login))
         .route("/api/logout",post(logout))
+        .route("/api/password",post(change_password))
         .route("/api/accounts",get(list).post(create))
         .route("/api/accounts/{id}/{command}",post(action))
         .route_layer(middleware::from_fn_with_state(app.clone(),guard))
@@ -243,4 +293,71 @@ pub fn router(engine: Arc<Engine>, admin: Zeroizing<String>) -> Router {
             h.insert("referrer-policy","no-referrer".parse().unwrap());
             response
         })).with_state(app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::read_config;
+    use std::fs;
+
+    #[test]
+    fn session_cookie_in_split_headers() {
+        let mut headers = HeaderMap::new();
+        headers.append(header::COOKIE, "other=one".parse().unwrap());
+        assert_eq!(cookie(&headers), "");
+        headers.append(header::COOKIE, "lang=zh; __Host-adcp=abc".parse().unwrap());
+        assert_eq!(cookie(&headers), "abc");
+    }
+
+    #[tokio::test]
+    async fn password_change_revokes_sessions_only_after_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let keys = temp.path().join("keys");
+        let (store, runtime) = Store::open(&data, &keys).await.unwrap();
+        let original = read_config(&data, &keys).unwrap();
+        let old = &original.admin;
+        let new = token().unwrap();
+        let mut auth = Auth {
+            admin: runtime.admin,
+            sessions: HashMap::new(),
+        };
+        auth.login(old).unwrap();
+        auth.login(old).unwrap();
+        let change = |current: &str, next: &str| PasswordChange {
+            token: current.into(),
+            new_token: next.into(),
+        };
+        let file = data.join("vault/config.enc");
+        let raw = fs::read(&file).unwrap();
+        for input in [
+            change("incorrect", &new),
+            change(old, old),
+            change(old, &new[..31]),
+            change(old, &"a".repeat(257)),
+            change(old, &format!("{new} ")),
+        ] {
+            assert!(auth.change_password(&store, input).is_err());
+        }
+        assert_eq!(fs::read(&file).unwrap(), raw);
+        fs::remove_file(&file).unwrap();
+        assert!(auth.change_password(&store, change(old, &new)).is_err());
+        assert!(auth.authorized(old));
+        assert_eq!(auth.sessions.len(), 2);
+        fs::write(&file, raw).unwrap();
+
+        auth.change_password(&store, change(old, &new)).unwrap();
+        assert!(auth.sessions.is_empty());
+        assert!(auth.login(old).is_err());
+        assert!(auth.login(&new).is_ok());
+        let bytes = fs::read(file).unwrap();
+        assert!(!bytes.windows(new.len()).any(|v| v == new.as_bytes()));
+        let saved = read_config(&data, &keys).unwrap();
+        assert_eq!(saved.admin, new);
+        assert_eq!(saved.cert, original.cert);
+        drop(store);
+        let (_, runtime) = Store::open(&data, &keys).await.unwrap();
+        assert_eq!(*runtime.admin, new);
+    }
 }

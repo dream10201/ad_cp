@@ -20,7 +20,13 @@ h3{font-size:16px}
 input,select{width:100%;padding:10px 12px;font-weight:400}
 input:read-only:not([type=checkbox]){background:#f2f6fa}
 input::placeholder{color:#8b9ab0}
-label{display:grid;gap:7px;font-weight:550}
+label,.password{display:grid;gap:7px;font-weight:550}
+.password{position:relative;min-width:0}
+.password input{padding-right:44px}
+.password input::-ms-reveal{display:none}
+.password input[type=password]+.eye .slash{display:none}
+.eye{position:absolute;right:2px;bottom:2px;width:38px;height:38px;border:0;padding:0;background:transparent;color:var(--muted)}
+.password input[type=text]+.eye{color:var(--blue)}
 #signin{min-height:100dvh;display:grid;place-items:center;padding:22px;background:radial-gradient(circle at 15% 20%,#dfeafe,transparent 48%),radial-gradient(circle at 92% 89%,#def1fa,transparent 50%),#f6f9ff}
 #loginForm{background:white;border-radius:22px;border:1px solid #e4ebf4;box-shadow:0 18px 70px #19376014;width:min(425px,100%);display:grid;gap:18px;padding:40px}
 #loginForm h1{margin-bottom:-10px}
@@ -75,13 +81,13 @@ dialog::backdrop{background:#10294868;backdrop-filter:blur(3px)}
 dialog form,#secrets{display:grid;gap:16px}
 dialog form{padding:26px}
 dialog small{margin-top:-8px}
-#confirm{width:min(440px,94vw)}
+#confirm,#adminDialog{width:min(440px,94vw)}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 .thirds{grid-template-columns:repeat(3,minmax(0,1fr))}
 #preset{display:grid;gap:12px}
-#more,#passwords button{padding:7px 10px}
+#more,#passwords .row>button{padding:7px 10px}
 #passwords .row{margin-bottom:10px}
-#passwords input{flex:1}
+#passwords .password{flex:1}
 .toggle{display:flex;align-items:center;gap:8px;cursor:pointer}
 .toggle input{width:17px;height:17px;accent-color:var(--blue);margin:0}
 .auto{border-top:1px solid var(--border);padding-top:15px}
@@ -89,5 +95,6 @@ dialog small{margin-top:-8px}
 @media(max-width:820px){.layout{grid-template-columns:minmax(0,1fr)}nav{display:flex;overflow-x:auto}nav button{min-width:168px;flex-shrink:0}aside h3{display:none}.wrap{padding:0 18px}.heading{margin:22px 0 17px}.detail{padding:20px}#clock{display:none}}
 @media(max-width:560px){.grid{grid-template-columns:1fr}.thirds{grid-template-columns:1fr 1fr}.heading{align-items:flex-start;flex-direction:column}.metrics{grid-template-columns:1fr;gap:14px;padding:16px}.metrics div{display:grid;grid-template-columns:80px 1fr;align-items:center;padding:0}.metrics div+div{border-left:0}.metrics div small:last-child{grid-column:2}.metrics strong{font-size:16px}dialog form,#loginForm{padding:22px}dl{grid-template-columns:90px 1fr}h1{font-size:24px}.brand{font-size:16px}.wrap{padding:0 12px}.detail{padding:17px}header .wrap{height:62px}.badge{padding:5px 9px}.brand span{display:none}#toast{width:90vw}}
 
+@media(max-width:400px){#changeAdmin span{display:none}header button{padding:10px}}
 #planForm .end{position:sticky;bottom:-1px;background:white;padding:13px 0 14px;border-top:1px solid var(--border);margin-bottom:-12px}
 #planForm .error:not(:empty){position:sticky;bottom:68px;background:white;padding:6px 0}

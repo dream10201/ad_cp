@@ -97,12 +97,15 @@ impl Config {
         Ok((config, files))
     }
 
-    pub async fn runtime(&self) -> Result<Runtime> {
-        if !(32..=256).contains(&self.admin.len())
-            || !self.admin.bytes().all(|v| v.is_ascii_graphic())
-        {
+    pub fn validate_admin(admin: &str) -> Result<()> {
+        if !(32..=256).contains(&admin.len()) || !admin.bytes().all(|v| v.is_ascii_graphic()) {
             return Err("管理口令应为 32 至 256 个可见 ASCII 字符");
         }
+        Ok(())
+    }
+
+    pub async fn runtime(&self) -> Result<Runtime> {
+        Self::validate_admin(&self.admin)?;
         if self.cert.contains("PRIVATE KEY") {
             return Err("web.crt 不应包含私钥");
         }

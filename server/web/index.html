@@ -13,14 +13,20 @@
 <symbol id="shield" viewBox="0 0 32 32"><path d="M16 3 28 8v8q-1 8-12 13Q5 24 4 16V8Z" fill="currentColor" stroke="none"/><path d="m10.5 15.8 3.6 3.7 7.7-8" stroke="white" stroke-width="2.8"/></symbol>
 <symbol id="reload" viewBox="0 0 24 24"><path d="M20 4v6h-6M4 20v-6h6M20 10A8.2 8.2 0 0 0 5 7M4 14a8.2 8.2 0 0 0 15 3"/></symbol>
 <symbol id="exit" viewBox="0 0 24 24"><path d="M10 3H4v18h6m-1-9h12m-5-5 5 5-5 5"/></symbol>
+<symbol id="key" viewBox="0 0 24 24"><circle cx="16" cy="8" r="6"/><path d="M12 12 3 21m1-1 3 3m0-6 3 3"/></symbol>
 <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 </svg>
+<template id="eye">
+<button class="eye" type="button" aria-label="显示密码" title="显示密码">
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3l18 18"/></svg>
+</button>
+</template>
 <main id="signin" hidden>
 <form id="loginForm" autocomplete="off">
 <svg class="logo"><use href="#shield"/></svg>
 <h1>域账户助手</h1>
 <p>登录服务器，管理域账户的密码轮换计划。</p>
-<label>管理口令<input type="password" id="admin" required placeholder="输入服务端管理口令" autocomplete="current-password"></label>
+<div class="password"><label for="admin">管理口令</label><input type="password" id="admin" required placeholder="输入服务端管理口令" autocomplete="current-password"></div>
 <p class="error" role="alert"></p>
 <button class="primary">登录管理台</button>
 <small>管理口令与 Windows 域密码相互独立。</small>
@@ -30,6 +36,7 @@
 <header><div class="wrap row">
 <div class="brand"><svg class="logo"><use href="#shield"/></svg>域账户助手<span id="version"></span></div>
 <div class="actions"><span id="clock"></span>
+<button id="changeAdmin" aria-label="修改管理口令" title="修改管理口令"><svg><use href="#key"/></svg><span>修改口令</span></button>
 <button id="logout"><svg><use href="#exit"/></svg>退出</button></div>
 </div></header>
 <main class="wrap">
@@ -60,6 +67,17 @@
 <div class="row footer"><button data-act="reveal" class="link">查看密码</button><button data-act="delete" class="link danger">删除账户</button></div>
 </section></div>
 </main></div>
+<dialog id="adminDialog" aria-labelledby="adminTitle">
+<form id="adminForm" method="post">
+<h2 id="adminTitle">修改管理口令</h2>
+<p>仅修改管理台口令。保存后，所有设备都需要重新登录。</p>
+<div class="password"><label for="oldAdmin">当前管理口令</label><input id="oldAdmin" type="password" autocomplete="current-password" required></div>
+<div class="password"><label for="newAdmin">新管理口令</label><input id="newAdmin" type="password" autocomplete="new-password" required minlength="32" maxlength="256" aria-describedby="adminRule"></div>
+<small id="adminRule">使用 32 至 256 个英文字母、数字或半角符号，不含空格。</small>
+<div class="password"><label for="repeatAdmin">确认新管理口令</label><input id="repeatAdmin" type="password" autocomplete="new-password" required></div>
+<p class="error" role="alert"></p>
+<div class="actions end"><button type="button" data-close>取消</button><button class="primary">保存并退出</button></div>
+</form></dialog>
 <dialog id="editor">
 <form id="planForm" autocomplete="off">
 <div class="row"><h2 id="editorTitle"></h2><button type="button" data-close class="close" aria-label="关闭">×</button></div>
@@ -67,7 +85,7 @@
 <label>域名<input name="domain" placeholder="corp.example.com" required></label>
 <label>域登录名<input name="user" placeholder="zhangsan" maxlength="20" required></label>
 <label>可写域控主机名<input name="host" placeholder="dc01.corp.example.com" required></label>
-<label>当前域密码<input type="password" name="current" maxlength="256" placeholder="输入当前密码" autocomplete="new-password"></label>
+<div class="password"><label for="current">当前域密码</label><input type="password" id="current" name="current" maxlength="256" placeholder="输入当前密码" autocomplete="new-password"></div>
 </div>
 <small>查询使用 LDAPS。域控证书必须受服务器信任，且主机名与证书匹配。</small>
 <div class="grid">
@@ -88,14 +106,14 @@
 <label>检查间隔（小时）<input type="number" name="interval" min="1" max="24" value="6" required></label>
 </div>
 <small>按服务器时区执行。已到计划时间的账户会在下次检查时改密。</small>
-<label>企业微信机器人密钥（选填）<input type="password" name="webhook" placeholder="填写机器人 key 或完整 Webhook 地址" autocomplete="new-password"></label>
+<div class="password"><label for="webhook">企业微信机器人密钥（选填）</label><input type="password" id="webhook" name="webhook" placeholder="填写机器人 key 或完整 Webhook 地址" autocomplete="new-password"></div>
 <label class="toggle" id="clearRow" hidden><input type="checkbox" name="clearHook">移除已配置的通知</label>
 <p class="error" role="alert"></p>
 <div class="actions end"><button type="button" data-close>取消</button><button class="primary">保存设置</button></div>
 </form></dialog>
 <dialog id="confirm"><form id="actionForm" autocomplete="off">
 <h2 id="actionTitle"></h2><p id="actionHelp"></p>
-<label id="authField">再次输入管理口令<input type="password" name="auth" autocomplete="off"></label>
+<div class="password" id="authField"><label for="auth">再次输入管理口令</label><input type="password" id="auth" name="auth" autocomplete="off"></div>
 <div id="secrets" hidden></div>
 <p class="error" role="alert"></p>
 <div class="actions end"><button type="button" id="cancel" data-close>取消</button><button id="proceed" class="primary">确认</button></div>

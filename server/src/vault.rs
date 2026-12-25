@@ -20,7 +20,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tempfile::NamedTempFile;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 const IO_ERROR: &str = "本机存储失败，请检查数据卷权限及剩余空间";
 const KEY_ERROR: &str = "数据无法解密，请检查主密钥和数据文件是否匹配";
@@ -348,6 +348,7 @@ pub struct Store {
     accounts: Mutex<Vec<Account>>,
     dir: PathBuf,
     key: Cipher,
+    config_key: Cipher,
     _lock: File,
 }
 
@@ -409,10 +410,21 @@ impl Store {
                 accounts: Mutex::new(accounts),
                 dir: vault,
                 key,
+                config_key,
                 _lock: lock,
             },
             runtime,
         ))
+    }
+
+    pub fn set_admin(&self, admin: &str, on_commit: impl FnOnce()) -> Result<()> {
+        Config::validate_admin(admin)?;
+        let mut config: Config = self.config_key.read(&self.dir, "config.enc")?;
+        config.admin.zeroize();
+        config.admin.push_str(admin);
+        self.config_key.write(&self.dir, "config.enc", &config)?;
+        on_commit();
+        sync(&self.dir).map_err(|_| "新管理口令已生效，但目录同步失败，请检查存储并重新登录")
     }
 
     pub fn all(&self) -> Result<Vec<Arc<Record>>> {

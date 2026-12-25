@@ -10,6 +10,25 @@ function node(tag, text) {
   if (text !== undefined) el.textContent = text
   return el
 }
+function setVisible(input, visible) {
+  input.type = visible ? 'text' : 'password'
+  const button = input.nextElementSibling
+  button.title = visible ? '隐藏密码' : '显示密码'
+  button.setAttribute('aria-label',button.title)
+}
+function addEye(input) {
+  const button = $('eye').content.firstElementChild.cloneNode(true)
+  input.spellcheck = false
+  input.autocapitalize = 'none'
+  button.onclick = () => setVisible(input, input.type === 'password')
+  input.after(button)
+}
+function maskPasswords() {
+  document.querySelectorAll('.password input[type=text]').forEach(input => setVisible(input,false))
+}
+document.querySelectorAll('.password input').forEach(addEye)
+document.addEventListener('submit',maskPasswords,true)
+document.addEventListener('reset',maskPasswords,true)
 let records = [], selected, editing, command, timer, revealTimer, expireTimer, working = false
 const active = () => records.find(r => r.id === selected)
 function signOut() {
@@ -32,7 +51,7 @@ async function api(path, input) {
   })
   if (response.status === 401) {
     signOut()
-    throw Error('管理口令不正确或登录已过期')
+    throw Error(path === 'login' ? '管理口令不正确' : '登录会话无效或已过期，请重新登录')
   }
   if (!response.ok) throw Error((await response.text()).slice(0,200) || '请求失败')
   return response.json()
@@ -133,10 +152,25 @@ $('loginForm').onsubmit = e => {
 }
 $('logout').onclick = () => run(async()=>{try{await api('logout',{})}finally{signOut()}})
 $('refresh').onclick = () => run(load)
+$('changeAdmin').onclick = () => $('adminDialog').showModal()
+$('adminDialog').onclose = () => {
+  $('adminForm').reset()
+  $('adminForm').querySelector('.error').textContent = ''
+}
+$('adminForm').onsubmit = e => {
+  e.preventDefault()
+  run(async()=>{
+    const next = $('newAdmin').value
+    if (next !== $('repeatAdmin').value) throw Error('两次输入的新口令不一致')
+    await api('password',{token:$('oldAdmin').value,new_token:next})
+    signOut()
+    notify('管理口令已修改，请使用新口令登录')
+  },e.target)
+}
 
 function passwordRow(){
   if ($('passwords').childElementCount>=100) return
-  const row = node('div'), input = node('input'), remove = node('button','移除')
+  const row = node('div'), field = node('div'), input = node('input'), remove = node('button','移除')
   input.type='password'
   input.placeholder='输入一组待用密码'
   input.autocomplete='new-password'
@@ -145,7 +179,10 @@ function passwordRow(){
   remove.type='button'
   remove.onclick=()=>row.remove()
   row.className='row'
-  row.append(input,remove)
+  field.className='password'
+  field.append(input)
+  addEye(input)
+  row.append(field,remove)
   $('passwords').append(row)
 }
 function modeChanged(){
@@ -256,7 +293,9 @@ $('confirm').onclose=()=>{
   $('actionForm').reset()
 }
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden && $('confirm').open && !$('secrets').hidden) $('confirm').close()
+  if(!document.hidden) return
+  maskPasswords()
+  if($('confirm').open && !$('secrets').hidden) $('confirm').close()
 })
 setInterval(()=>{
   if(!working&&!document.hidden&&!$('dashboard').hidden&&!document.querySelector('dialog[open]')) run(load)
